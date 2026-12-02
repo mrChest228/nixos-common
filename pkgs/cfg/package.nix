@@ -1,5 +1,5 @@
 # cfg — commits, syncs and fixes permissions of config repos in /etc/nixos (<vars.configPath>)
-# Runs as root under /run/nixos-config.lock; started by a user it re-runs itself through sudo.
+# Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
 # Installed and given a sudo rule by sys/config/packages+security.nix, cfg-sync/cfg-perms units in services.nix (cfg-sync runs `cfg sync --quiet`).
 # Called by update, rebuild and reconf for commits and permissions.
 # Usage:
@@ -8,6 +8,8 @@
 #     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order
 #   cfg sync [--host (-h) <host|cur|com>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm a rewritten history
 #   cfg perms — repair config repository permissions
+#   cfg hold [repo|path|all|com|cur] — list or pause cfg sync for the target
+#   cfg unhold <repo|path|all|com|cur> — resume cfg sync for the target
 # Examples:
 #   cfg commit "niri: blur"
 #   cfg rename "niri: blur"
@@ -22,12 +24,13 @@ let
         (import ./commit.nix { inherit vars; })
         (import ./rename.nix { inherit vars; })
         (import ./sync.nix { inherit vars; })
+        (import ./hold.nix { inherit (scripts) bin; })
         (import ./perms.nix { inherit lib vars; inherit (scripts) bin; })
     ];
     definitions = [ ./report.nix ./history.nix ./sync-lib.nix ./inputs.nix ./lib.nix ]
         |> map (file: import file { inherit vars; inherit (scripts) bin; })
         |> lib.concatStringsSep "\n";
-in (scripts.mkRootFlockCommand "cfg" ''
+in (scripts.mkRootConfigCommand "cfg" ''
     ${scripts.nuBase}
     ${definitions}
     ${subcommands}

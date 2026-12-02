@@ -1,5 +1,5 @@
 # update — updates flake inputs and creates a bootable system generation
-# Runs as root under /run/nixos-config.lock; started by a user it re-runs itself through sudo.
+# Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
 # Installed and wired (sudo rule) by sys/config/_update.nix; calls cfg commit and gen clean.
 # Usage: update [message?] [--no-add (-n)]
 # Examples:
@@ -8,9 +8,13 @@
 { lib, pkgs, vars, com, cur }:
 let
     scripts = import ./_lib.nix { inherit lib pkgs vars com; };
-in (scripts.mkRootFlockCommand "update" ''
+in (scripts.mkRootConfigCommand "update" ''
         ${scripts.nuSwitch}
-        def main [message?: string, --no-add(-n)] {
+        def main [message?: string, --no-add(-n), --no-lock] {
+            if not $no_lock {
+                let flags = (if $no_add { [ "--no-add" ] } else { [] }) ++ (if $message == null { [] } else { [ "--" $message ] })
+                withRepoLocks wait update (switchRepos) --no-lock ...$flags
+            }
             checkNoForeign
             if not (confirmHuman "update the inputs and build a new boot generation?") { exit 1 }
             cd ${vars.configPath}/cur

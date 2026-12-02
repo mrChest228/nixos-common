@@ -1,51 +1,29 @@
 { vars, bin }:
 ''
-        # Config repos other than common and the cur mount.
-        def hostRepos [] {
-            ls ${vars.configPath} | where { |e| $e.type == dir and ($"($e.name)/.git" | path exists) } | get name | where { |n| ($n | path basename) not-in [ "common" "cur" ] }
-        }
-        # --host aliases: `cur` is this host's repo, `com`/`common` the common one; else a repo name under the config dir
-        def hostRepo [host: string] {
-            let dir = (if $host == "cur" { "${vars.host}" } else if $host in [ "com" "common" ] { "common" } else { $host })
-            # a plain name only: root runs git on the result, `../x` must not lead out of the config dir
-            if $dir !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' { error make { msg: $"($host): not a repo name" } }
-            let repo = $"${vars.configPath}/($dir)"
-            if not ($"($repo)/.git" | path exists) { error make { msg: $"($repo) is not a config repo" } }
-            $repo
-        }
         def --wrapped gitOut [repo: string, ...args: string] {
             gitSafe $repo ...$args | complete | get stdout | str trim
         }
-        # repo to act on: --host wins; otherwise resolved by walking up from PWD and comparing device+inode,
-        # so a bind mount (e.g. a directory bound to another host repo) resolves to the real repo; fallback is the host repo.
-        # PWD inside common resolves to the host repo — common is touched alone only via --host com or --single
-        def currentRepo [host?: string, --single] {
-            if ($host | is-not-empty) { return (hostRepo $host) }
-            let repos = ([ $"${vars.configPath}/common" ] ++ (hostRepos))
-            # stat -L follows symlinks: device:inode of the dir itself
-            let repoIds = $repos | each { |r| (^${bin.stat} -L -c '%d:%i' $r | complete | get stdout | str trim) }
-            mut p = ($env.PWD | path expand)
-            loop {
-                let id = (^${bin.stat} -L -c '%d:%i' $p | complete | get stdout | str trim)
-                let hits = ($repoIds | enumerate | where { |x| $x.item == $id })
-                if ($hits | is-not-empty) {
-                    let hit = ($repos | get $hits.0.index)
-                    if $hit == $"${vars.configPath}/common" and not $single { break }
-                    return $hit
-                }
-                let parent = ($p | path dirname)
-                if $parent == $p { break }
-                $p = $parent
+        def repoOperation [repo: string, gitDir: string, --index] {
+            let states = {
+                "rebase-merge": "rebase in progress"
+                "rebase-apply": "rebase or am in progress"
+                MERGE_HEAD: "merge in progress"
+                CHERRY_PICK_HEAD: "cherry-pick in progress"
+                REVERT_HEAD: "revert in progress"
+                BISECT_START: "bisect in progress"
+                sequencer: "Git sequencer in progress"
             }
-            $"${vars.configPath}/${vars.host}"
+            if $index and ([$gitDir "index.lock"] | path join | path exists) { return "Git index.lock exists" }
+            for state in ($states | transpose marker reason) {
+                if ([$gitDir $state.marker] | path join | path exists) { return $state.reason }
+            }
+            if (gitSafe $repo symbolic-ref -q HEAD | complete | get exit_code) != 0 { return "detached HEAD" }
+            null
         }
-        # refuses to touch a repo mid-rebase or on a detached HEAD
         def checkRepoState [repo: string] {
-            let gitDir = (gitOut $repo rev-parse --git-dir)  # .git dir path, relative to the repo
-            if ($"($repo)/($gitDir)/rebase-merge" | path exists) or ($"($repo)/($gitDir)/rebase-apply" | path exists) { error make { msg: $"($repo): rebase in progress, finish it first" } }
-            if (gitSafe $repo symbolic-ref -q HEAD | complete | get exit_code) != 0 {  # fails on detached HEAD
-                error make { msg: $"($repo): detached HEAD" }
-            }
+            let gitDir = (gitDirectory $repo)
+            let operation = (repoOperation $repo $gitDir)
+            if $operation != null { error make { msg: $"($repo): ($operation), finish it first" } }
             $gitDir
         }
         # name of the checked-out branch; every repo is synced with the same-named branch on origin

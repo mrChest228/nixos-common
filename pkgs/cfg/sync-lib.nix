@@ -106,7 +106,7 @@
                 let stopped = (gitOut $repo rev-parse -q --verify REBASE_HEAD)
                 let unmerged = (gitOut $repo diff --name-only --diff-filter=U)
                 let patch = (gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --cc --diff-filter=U -- | complete | diagnosticOutput $in)
-                let abort = if ($"($repo)/($gitDir)/rebase-merge" | path exists) or ($"($repo)/($gitDir)/rebase-apply" | path exists) {
+                let abort = if ([$gitDir "rebase-merge"] | path join | path exists) or ([$gitDir "rebase-apply"] | path join | path exists) {
                     let result = (gitSafe $repo rebase --abort | complete)
                     if $result.exit_code == 0 { "Rebase aborted; local branch retained" } else { $"Rebase abort failed; inspect manually: ($result.stderr)" }
                 } else { "No rebase to abort" }
@@ -120,7 +120,7 @@
         }
         # true when the repo fetched less than `span` ago (FETCH_HEAD mtime); rate limit for commit and the service
         def fetchedWithin [repo: string, span: duration] {
-            let fetchHead = $"($repo)/(checkRepoState $repo)/FETCH_HEAD"
+            let fetchHead = [(gitDirectory $repo) "FETCH_HEAD"] | path join
             ($fetchHead | path exists) and (((date now) - (ls -D $fetchHead | get 0 | get modified)) < $span)
         }
         # Fetch the candidate and return rewrites for the caller to handle.

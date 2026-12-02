@@ -2,13 +2,14 @@
 ''
         # Usage: cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--help]
         # n is an optional negative offset: omitted or -0 renames HEAD; -1 renames its parent. Message and n in either order
-        const RENAME_USAGE = "Usage: cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--help]"
+        const RENAME_USAGE = "Usage: cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--no-lock] [--help]"
         def parseRenameArgs [args: list<string>] {
             mut offset = 0
             mut hasOffset = false
             mut host = ""
             mut hasHost = false
             mut single = false
+            mut noLock = false
             mut messages = []
             mut i = 0
             loop {
@@ -24,6 +25,8 @@
                     $hasHost = true
                 } else if $arg in [ "--single" "-s" ] {
                     $single = true
+                } else if $arg == "--no-lock" {
+                    $noLock = true
                 } else if $arg =~ '^-\d+$' {
                     if $hasOffset { error make { msg: $RENAME_USAGE } }
                     $offset = ($arg | into int)
@@ -34,7 +37,7 @@
                 $i = $i + 1
             }
             if ($messages | length) != 1 { error make { msg: $RENAME_USAGE } }
-            { message: ($messages | first), offset: $offset, host: $host, single: $single }
+            { message: ($messages | first), offset: $offset, host: $host, single: $single, noLock: $noLock }
         }
         def historyCommit [repo: string, old: string, parent: string, message: string] {
             let tree = (gitOut $repo rev-parse $"($old)^{tree}")
@@ -77,9 +80,13 @@
             let offset = $parsed.offset
             let host = $parsed.host
             let single = $parsed.single
-            checkNoForeign
             let target = (currentRepo $host --single=$single)
             let common = "${vars.configPath}/common"
+            let repos = if $single { [ $common $target ] | uniq } else { configRepos }
+            if not $parsed.noLock {
+                withRepoLocks wait "cfg rename" $repos rename --no-lock ...$args
+            }
+            checkNoForeign
             let newMsg = (buildMessage $message)
             let distance = if $offset < 0 { 0 - $offset } else { $offset }
 
@@ -153,6 +160,6 @@
                 }
                 repoPush $target --no-retry
             }
-            main perms
+            repairRepoPerms $repos
         }
 ''

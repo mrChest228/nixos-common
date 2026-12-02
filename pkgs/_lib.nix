@@ -11,6 +11,7 @@
         find = "${pkgs.findutils}/bin/find";
         flock = "${pkgs.util-linux}/bin/flock";
         logger = "${pkgs.util-linux}/bin/logger";
+        mkdir = "${pkgs.coreutils}/bin/mkdir";
         runuser = "${pkgs.util-linux}/bin/runuser";
         getfacl = "${pkgs.acl}/bin/getfacl";
         setfacl = "${pkgs.acl}/bin/setfacl";
@@ -35,19 +36,85 @@
     # scripts run themselves is called by full path; PATH only serves programs those start by name:
     #   /run/current-system/sw/bin  nh runs nix and nixos-rebuild by name; nix/HM activation may call systemctl
     childPathNuList = "[ \"/run/current-system/sw/bin\" ]";
-    # Command that may only run as root and never alongside another config command.
-    # Started by a non-root user it re-runs itself through sudo (so sudo asks for the password unless a
-    # NOPASSWD rule matches); as root it runs the impl under flock /run/nixos-config.lock. flock waits
-    # (no -n) until the lock is free, also in services; it only protects against other commands, not
-    # against git run by hand. A command started by one that already holds the lock (rebuild -> cfg perms)
-    # sees NIXOS_CONFIG_LOCKED and skips the second flock, which would deadlock; sudo's env_reset keeps
-    # users from setting that variable themselves
-    mkRootFlockCommand = name: text: rec {
+    lockRunner = pkgs.writeScript "nixos-config-lock" ''
+        #!${pkgs.runtimeShell}
+        set -u
+        mode=$1 label=$2 impl=$3
+        shift 3
+        lock_dir=/run/nixos-config
+        lock_fds=()
+        ${bin.mkdir} -p -m 0700 -- "$lock_dir" || exit 1
+
+        lock_repo() {
+            local repo=$1 wait=3 tries=5 fd file rc owner message
+            [[ $repo =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
+            file=$lock_dir/$repo.lock
+            if [[ $mode == sync-quiet ]]; then wait=0; tries=1; fi
+            exec {fd}<>"$file" || exit 1
+            while (( tries-- > 0 )); do
+                if ${bin.flock} -E 75 -w "$wait" "$fd"; then
+                    lock_fds+=("$fd")
+                    printf 'PID=%s user=%s command=%s\n' "$BASHPID" "${"$"}{SUDO_USER:-root}" "$label" > "$file" || exit 1
+                    return 0
+                else
+                    rc=$?
+                    if (( rc != 75 )); then exit 1; fi
+                fi
+            done
+            owner=$(<"$file")
+            message="$repo: lock busy, skipped $label; holder: ${"$"}{owner:-unavailable}"
+            if [[ $mode == sync-quiet ]]; then
+                ${bin.logger} -t nixos-config -- "$message"
+            else
+                printf '\033[33m%s\033[0m\n' "$message" >&2
+            fi
+            return 75
+        }
+        run_config() (
+            local fd
+            for fd in "${"$"}{lock_fds[@]}"; do exec {fd}>&-; done
+            exec "${pkgs.nushell}/bin/nu" -n "$impl" "$@"
+        )
+
+        repos=()
+        while [[ $1 != -- ]]; do repos+=("$1"); shift; done
+        shift
+        if [[ $mode == wait ]]; then
+            for repo in "${"$"}{repos[@]}"; do lock_repo "$repo" || exit 1; done
+            run_config "$@"
+            exit $?
+        fi
+
+        ok=0 reported=0
+        for repo in "${"$"}{repos[@]}"; do
+            (
+                lock_repo "$repo" || exit $?
+                run_config sync --host "$repo" --no-lock --batch "$@"
+            )
+            case $? in
+                0|77) reported=1 ;;
+                76) ;;
+                75) reported=1; if [[ $mode != sync-quiet ]]; then ok=1; fi ;;
+                *) ok=1 ;;
+            esac
+        done
+        if [[ $mode == sync && $ok == 0 && $reported == 0 ]]; then
+            printf '\033[90meverything up to date\033[0m\n'
+        fi
+        exit "$ok"
+    '';
+    # Sudo and per-repo flock coordinate cfg commands; Git run by hand does not take these locks.
+    mkRootConfigCommand = name: text: rec {
         # real script lives in the store: sudoers can only point at files users can't edit
         impl = pkgs.writeScript "${name}-impl" ''
             #!${pkgs.nushell}/bin/nu -n
             $env.PATH = ${childPathNuList}
             use ${com + /sys/my-std.nu} *
+            def --wrapped withRepoLocks [mode: string, label: string, repos: list<string>, ...args: string] {
+                let names = ($repos | each { |repo| $repo | path basename } | uniq | sort)
+                let ordered = (if "common" in $names { [ "common" ] ++ ($names | where { |n| $n != "common" }) } else { $names })
+                exec ${pkgs.runtimeShell} ${lockRunner} $mode $label $env.CURRENT_FILE ...$ordered ...([ "--" ] ++ $args)
+            }
             ${text}
         '';
         command = pkgs.writeScriptBin name ''
@@ -55,11 +122,8 @@
             def --wrapped main [...args: string] {
                 if not (is-admin) {
                     exec ${bin.sudo} ($env.CURRENT_FILE | path expand) ...$args
-                } else if ($env.NIXOS_CONFIG_LOCKED? == "1") {
-                    exec ${impl} ...$args
                 } else {
-                    $env.NIXOS_CONFIG_LOCKED = "1"
-                    exec ${bin.flock} /run/nixos-config.lock ${impl} ...$args
+                    exec ${impl} ...$args
                 }
             }
         '';
@@ -81,18 +145,56 @@
     # nushell text shared by every config command: safe git, reporting, foreign hm dir checks
     nuBase = ''
         ${nuConfirmHuman}
+        def hostRepos [] {
+            ls ${vars.configPath} | where { |e| $e.type == dir and ($"($e.name)/.git" | path exists) } | get name | where { |n| ($n | path basename) not-in [ "common" "cur" ] }
+        }
+        def configRepos [] {
+            [ "${vars.configPath}/common" ] ++ (hostRepos)
+        }
+        def hostRepo [host: string] {
+            let dir = (if $host == "cur" { "${vars.host}" } else if $host in [ "com" "common" ] { "common" } else { $host })
+            if $dir !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' { error make { msg: $"($host): not a repo name" } }
+            let repo = $"${vars.configPath}/($dir)"
+            if not ($"($repo)/.git" | path exists) { error make { msg: $"($repo) is not a config repo" } }
+            $repo
+        }
+        def repoFromPath [path: string] {
+            let repos = (configRepos)
+            let repoIds = ($repos | each { |r| (^${bin.stat} -L -c '%d:%i' $r | complete | get stdout | str trim) })
+            mut p = ($path | path expand)
+            loop {
+                let id = (^${bin.stat} -L -c '%d:%i' $p | complete | get stdout | str trim)
+                let hits = ($repoIds | enumerate | where { |x| $id != "" and $x.item == $id })
+                if ($hits | is-not-empty) { return ($repos | get $hits.0.index) }
+                let parent = ($p | path dirname)
+                if $parent == $p { return null }
+                $p = $parent
+            }
+        }
+        def currentRepo [host?: string, --single] {
+            if ($host | is-not-empty) { return (hostRepo $host) }
+            let found = (repoFromPath $env.PWD)
+            if $found == null or ($found == "${vars.configPath}/common" and not $single) {
+                "${vars.configPath}/${vars.host}"
+            } else {
+                $found
+            }
+        }
         # all git calls go through this: hooks and fsmonitor are disabled so the repos' own hooks/watchers can't run, and the deploy key is used for SSH remotes.
-        # git run by hand in the repo takes no flock, only its own .git/index.lock: wait for that one (5 x 3 s) instead of failing;
-        # a lock that outlives 15 s is a crashed git and is reported once, as an error
+        # Manual Git uses its own locks. Sync checks for manual work first; other commands wait up to 15 s for index.lock.
+        def gitDirectory [repo: string] {
+            let result = (^${bin.git} -C $repo rev-parse --absolute-git-dir | complete)
+            if $result.exit_code != 0 { error make { msg: $"($repo): cannot resolve Git directory\n($result.stderr)" } }
+            $result.stdout | str trim
+        }
         def --wrapped gitSafe [repo: string, ...args: string] {
-            let gitDir = (^${bin.git} -C $repo rev-parse --git-dir | complete | get stdout | str trim)
-            let indexLock = ([$repo $gitDir "index.lock"] | path join)
+            let indexLock = ([(gitDirectory $repo) "index.lock"] | path join)
             mut tries = 0
             while ($indexLock | path exists) and $tries < 5 {
                 sleep 3sec
                 $tries += 1
             }
-            if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) not released for 15 s: another git is stuck or crashed, remove the file by hand" } }
+            if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) was not released in 15 s; check for an active Git process before removing a stale lock" } }
             ^${bin.git} -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c "core.sshCommand=${bin.ssh} -i /root/.ssh/nixos-config -o IdentitiesOnly=yes" ...$args
         }
         # manual errors print in red; quiet errors go to the journal (with who ran the root command: sudo's caller, or
@@ -110,12 +212,11 @@
         # direct subdirs of hm whose owner is none of {root, first user, expected owner} are foreign:
         # never chown/chmod them (perms) and refuse to run anything else while they exist —
         # a stray owned-by-someone dir under hm can become code root evaluates after a passwordless reconf
-        def foreignHmDirs [] {
+        def foreignHmDirs [repos?: list<string>] {
             let firstUser = "${builtins.head vars.users}"
             let users = ${hmUsersNuList}
             mut bad = []
-            # cur is the host repo mounted a second time, hostRepos skips it too
-            for repo in (ls ${vars.configPath} | where { |e| $e.type == dir and ($"($e.name)/.git" | path exists) } | get name | where { |n| ($n | path basename) != "cur" }) {
+            for repo in ($repos | default (configRepos)) {
                 let hm = $"($repo)/hm"
                 if not ($hm | path exists) { continue }
                 for dir in (^${bin.find} $hm -mindepth 1 -maxdepth 1 -type d | lines) {
@@ -145,13 +246,16 @@
     # nuBase plus what only the switching commands (update, rebuild, reconf) need.
     nuSwitch = ''
         ${nuBase}
+        def switchRepos [] {
+            [ "${vars.configPath}/common" "${vars.configPath}/${vars.host}" (currentRepo) ]
+        }
         def commitIfChanged [prefix: string, message?: string, --no-add] {
             # status --porcelain is empty only when the worktree is clean
             let dirty = (not ((gitSafe $"${vars.configPath}/cur" status --porcelain | complete).stdout | is-empty))
             if $dirty or ($message | is-not-empty) {
                 let msg = (if ($message | is-empty) { $"($prefix) (date now | format date '%Y-%m-%d %H:%M:%S %:z')" } else { $message })
                 let noAddArgs = if $no_add { [ "--no-add" ] } else { [] }
-                try { ^${bin.cfg} commit $msg ...$noAddArgs } catch { }
+                try { ^${bin.cfg} commit $msg --no-lock ...$noAddArgs } catch { }
                 # a flake sees only what git tracks: with an uncommitted tree the build would silently miss new files
                 if not ((gitSafe $"${vars.configPath}/cur" status --porcelain | complete).stdout | is-empty) {
                     error make { msg: "the config is not committed (see above), not switching" }

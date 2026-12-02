@@ -3,12 +3,20 @@
         # Git runs here as root, so pulled/created files are root-owned; this fixes ownership under ${vars.configPath}.
         # Only wrong entries are touched: chown bumps ctime -> git rescans every file, and the path
         # unit below would retrigger itself forever.
-        def "main perms" [] {
+        def "main perms" [--host(-h): string, --no-lock] {
+            let repos = if ($host | is-empty) { configRepos } else { [ (hostRepo $host) ] }
+            if not $no_lock {
+                let selection = if ($host | is-empty) { [] } else { [ "--host" $host ] }
+                withRepoLocks wait "cfg perms" $repos perms --no-lock ...$selection
+            }
+            repairRepoPerms $repos
+        }
+        def repairRepoPerms [repos: list<string>] {
             let firstUser = "${builtins.head vars.users}"
             let users = [ ${lib.concatMapStringsSep " " (u: "\"${u}\"") vars.users} ]
-            let foreign = (foreignHmDirs)
+            let foreign = (foreignHmDirs $repos)
             let prunes = ($foreign | each { |d| [ "-path" $d "-prune" "-o" ] } | flatten)
-            for repo in ([ "${vars.configPath}/common" ] ++ (hostRepos)) {
+            for repo in $repos {
                 if not ($repo | path exists) { continue }  # first boot: repos may not exist yet
                 let hm = $"($repo)/hm"
                 if ($hm | path exists) {
