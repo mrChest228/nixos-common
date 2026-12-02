@@ -75,6 +75,13 @@
         def repoBranches [repo: string] {
             gitOut $repo for-each-ref '--format=%(refname:short)' refs/heads/ | lines
         }
+        def repoHasPendingRefs [repo: string] {
+            let refs = (gitOut $repo for-each-ref '--format=%(refname) %(objectname)' refs/heads/ refs/remotes/origin/ | lines | split column " " ref oid)
+            $refs | where { |r| $r.ref | str starts-with "refs/heads/" } | any { |local|
+                let tracking = ($local.ref | str replace "refs/heads/" "refs/remotes/origin/")
+                ($refs | where ref == $tracking | get -o 0.oid) != $local.oid
+            }
+        }
         def updateRemoteBranchRef [repo: string, branch: string, rev: string] {
             let ref = $"refs/remotes/origin/($branch)"
             let current = (gitSafe $repo rev-parse -q --verify $ref | complete)

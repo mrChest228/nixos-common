@@ -29,7 +29,7 @@
                         let gitDir = (gitDirectory $repo)
                         let operation = (repoOperation $repo $gitDir --index)
                         if $operation != null { $operation
-                        } else if $quiet and (fetchedWithin $repo 90sec) { "recent"
+                        } else if $quiet and (fetchedWithin $repo 90sec) and not (repoHasPendingRefs $repo) { "recent"
                         } else if $quiet and (with-env { GIT_OPTIONAL_LOCKS: "0" } { gitOut $repo status --porcelain } | is-not-empty) {
                             "uncommitted changes"
                         } else if (foreignHmDirs [ $repo ] | is-not-empty) { "foreign hm directory; fix ownership before syncing"
