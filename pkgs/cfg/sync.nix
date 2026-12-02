@@ -58,9 +58,6 @@
             let operation = (repoOperation $repo $gitDir --index)
             if $operation != null { return (syncSkip $repo $operation --quiet=$quiet) }
             if $quiet and (fetchedWithin $gitDir 90sec) and not (repoHasPendingRefs $repo) { return { ok: true, printed: false, skipped: false } }
-            if $quiet and (with-env { GIT_OPTIONAL_LOCKS: "0" } { gitOut $repo status --porcelain } | is-not-empty) {
-                return (syncSkip $repo "uncommitted changes" --quiet)
-            }
             if (foreignHmDirs [ $repo ] | is-not-empty) { return (syncSkip $repo "foreign hm directory; fix ownership before syncing" --quiet=$quiet) }
             let current = (repoBranch $repo)
             let branches = if ($selected | is-not-empty) {
