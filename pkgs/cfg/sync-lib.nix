@@ -5,7 +5,7 @@
             if $result.exit_code == 0 {
                 { online: true, state: "fetched", candidate: (gitOut $repo rev-parse origin/candidate) }
             } else if (isNetworkError $result.stderr) {
-                { online: false, state: "offline" }
+                { online: false, state: "offline", stderr: $result.stderr }
             } else if ($result.stderr | str contains "couldn't find remote ref") {
                 { online: true, state: "missing" }
             } else {
@@ -19,7 +19,7 @@
                 { online: true, state: "pushed" }
             } else if (isNetworkError $result.stderr) {
                 print ($REPORT_COLOR.redBold + $repo + ": not pushed (offline), will be pushed later" + $REPORT_COLOR.reset)
-                { online: false, state: "offline" }
+                { online: false, state: "offline", stderr: $result.stderr }
             } else {
                 { online: true, state: "rejected", stderr: $result.stderr }
             }
@@ -29,7 +29,7 @@
         }
         def branchReport [sync: record, pushed: record, branch: string, localFiles: list<record>, commits: list<record>] {
             let state = if $sync.state? == "rewritten" { "rewritten" } else if $pushed.state == "offline" { "local-ahead" } else { $pushed.state }
-            { online: $pushed.online, state: $state, branch: $branch, diff: $sync.diff?, localFiles: $localFiles, pushed: (if $pushed.state in [ "pushed" "offline" ] { $commits } else { [] }) }
+            { online: $pushed.online, state: $state, branch: $branch, stderr: $pushed.stderr?, diff: $sync.diff?, localFiles: $localFiles, pushed: (if $pushed.state in [ "pushed" "offline" ] { $commits } else { [] }) }
         }
         def catastropheResult [direction: string, branch: string, diff: record, accepted: string, candidate: string, localFiles?: any] {
             let result = { online: true, state: "catastrophe", direction: $direction, branch: $branch, diff: $diff, accepted: $accepted, candidate: $candidate }
@@ -43,18 +43,21 @@
                 let result = (try {
                     do $action $repo $branch
                 } catch { |e|
-                    reportProblem $"($repo)/($branch)" ($e.msg? | default $"($e)") --quiet=$quiet
+                    let detail = ($e.msg? | default $"($e)")
+                    if $quiet { reportProblem $"($repo)/($branch)" (cleanDiagnostic ($detail | lines | first)) --quiet }
+                    syncEvidence $repo $branch $detail --quiet=$quiet
                     null
                 })
                 if $result == null {
                     $ok = false
                 } else if not $result.online {
+                    syncEvidence $repo $branch $"Offline, sync skipped\n($result.stderr? | default "")" --quiet=$quiet
                     if not $quiet {
                         print $"($REPORT_COLOR.redBold)($repo)/($branch): offline, sync skipped($REPORT_COLOR.reset)"
                         $ok = false
                     }
                     break
-                } else if $result.state == "catastrophe" {
+                } else if $result.state in [ "catastrophe" "conflict" ] {
                     $ok = false
                 } else {
                     clearCatastropheMarker $repo $branch
@@ -88,6 +91,7 @@
             | any { |pat| $stderr | str contains $pat }
         }
         def applyRepoSync [repo: string, gitDir: string, branch: string, accepted: any, candidate: string, diff: any, --rewritten] {
+            let local = (gitOut $repo rev-parse HEAD)
             gitSafe $repo update-ref $"refs/remotes/origin/($branch)" $candidate
             # files changed only by mtime make --autostash bail out; refresh the index stat info first (nonzero when real changes exist)
             try { gitSafe $repo update-index -q --really-refresh } catch { }
@@ -99,11 +103,19 @@
                 gitSafe $repo -c stash.index=true rebase --autostash --quiet $candidate | complete
             }
             if $rebase.exit_code != 0 {
-                if ($"($repo)/($gitDir)/rebase-merge" | path exists) or ($"($repo)/($gitDir)/rebase-apply" | path exists) { gitSafe $repo rebase --abort }
-                error make { msg: $"($repo): rebase failed\n($rebase.stderr)" }
+                let stopped = (gitOut $repo rev-parse -q --verify REBASE_HEAD)
+                let unmerged = (gitOut $repo diff --name-only --diff-filter=U)
+                let patch = (gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --cc --diff-filter=U -- | complete | diagnosticOutput $in)
+                let abort = if ($"($repo)/($gitDir)/rebase-merge" | path exists) or ($"($repo)/($gitDir)/rebase-apply" | path exists) {
+                    let result = (gitSafe $repo rebase --abort | complete)
+                    if $result.exit_code == 0 { "Rebase aborted; local branch retained" } else { $"Rebase abort failed; inspect manually: ($result.stderr)" }
+                } else { "No rebase to abort" }
+                let evidence = (revisionEvidence $repo $candidate $local)
+                error make { msg: $"($repo): rebase failed\n($abort); REBASE_HEAD=($stopped)\n($rebase.stdout)($rebase.stderr)\nUnmerged paths:\n($unmerged)\nConflict patch before abort:\n($patch)\n($evidence)" }
             }
             # --autostash keeps the stash entry (and drops the changes from the worktree) when it can't re-apply cleanly
-            if ((gitSafe $repo stash list | complete | get stdout | lines | length) > $stashCount) or ($rebase.stderr | str contains "safe in the stash") { error make { msg: $"($repo): local changes were kept in the stash, apply it manually" } }
+            let stashes = (gitOut $repo stash list '--format=%gd %H %cI %s')
+            if (($stashes | lines | length) > $stashCount) or ($rebase.stderr | str contains "safe in the stash") { error make { msg: $"($repo): local changes were kept in the stash, apply it manually\n($stashes | lines | first)\n($rebase.stderr)" } }
             { online: true, state: (if $rewritten { "rewritten" } else { "updated" }), branch: $branch, diff: $diff, candidate: $candidate }
         }
         # true when the repo fetched less than `span` ago (FETCH_HEAD mtime); rate limit for commit and the service
@@ -118,7 +130,7 @@
             if $pause and (fetchedWithin $repo 3min) { return { online: true } }
             # --refmap keeps the fetched candidate separate from configured origin refspecs.
             let fetch = (fetchCandidate $repo $branch)
-            if not $fetch.online { return { online: false, state: "offline" } }
+            if not $fetch.online { return $fetch }
             if $fetch.state == "missing" {  # branch made here, not on origin yet; repoPush creates it
                 return { online: true, state: "origin-missing" }
             }
@@ -144,12 +156,12 @@
             if not $report { gitSafe $repo --no-pager log -1 --oneline '--format=%C(magenta)%h%C(auto)%d %s' }
             let start = (date now)
             mut pushed = (pushCandidate $repo $branch "HEAD" $remote)
-            if $pushed.state == "offline" { return (if $report { (branchResult $branch false "offline") } else { false }) }
+            if $pushed.state == "offline" { return (if $report { $pushed | upsert branch $branch } else { false }) }
             if $pushed.state == "rejected" {
-                if $no_retry { error make { msg: $"($repo): push rejected\n($pushed.stderr)" } }
+                if $no_retry { pushRejected $repo $branch $remote $local $pushed.stderr }
                 # remote moved between our fetch and push: sync again and retry once
                 let fetched = (repoSync $repo)
-                let sync = if $fetched.state? == "catastrophe" and $on_rewrite != null and (do $on_rewrite $fetched.accepted $fetched.candidate) {
+                let sync = if $fetched.state? == "catastrophe" and $on_rewrite != null and (confirmRewrite $repo $branch $fetched.accepted $fetched.candidate) {
                     applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten
                 } else {
                     $fetched
@@ -167,11 +179,14 @@
                     error make { msg: $"($repo): ($branch): local branch changed or dropped commits that are on origin, not pushed" }
                 }
                 $pushed = (pushCandidate $repo $branch "HEAD" $remote)
-                if $pushed.state == "offline" { return (if $report { (branchResult $branch false "offline") } else { false }) }
-                if $pushed.state == "rejected" { error make { msg: $"($repo): push failed\n($pushed.stderr)" } }
+                if $pushed.state == "offline" { return (if $report { $pushed | upsert branch $branch } else { false }) }
+                if $pushed.state == "rejected" { pushRejected $repo $branch $remote $local $pushed.stderr }
             }
             if not $report { print $"($REPORT_COLOR.greenBold)Successful push in ((date now) - $start)($REPORT_COLOR.reset)" }
             if $report { { online: true, state: "pushed", branch: $branch } } else { true }
+        }
+        def pushRejected [repo: string, branch: string, remote: string, local: string, stderr: string] {
+            error make { msg: $"($repo)/($branch): push rejected\n($stderr)\n(revisionEvidence $repo $remote $local)" }
         }
         # syncs one local branch without checking it out
         def repoSyncBranch [repo: string, branch: string, --on-rewrite: closure, --on-local-rewrite: closure] {
@@ -180,11 +195,11 @@
             let acceptedResult = (gitSafe $repo rev-parse -q --verify $"refs/remotes/origin/($branch)" | complete)
             let accepted = if $acceptedResult.exit_code == 0 { $acceptedResult.stdout | str trim } else { null }
             let fetch = (fetchCandidate $repo $branch)
-            if not $fetch.online { return (branchResult $branch false "offline") }
+            if not $fetch.online { return ($fetch | upsert branch $branch) }
             if $fetch.state == "missing" {
                     let pushed = (pushCandidate $repo $branch $"refs/heads/($branch)" "")
-                    if $pushed.state == "offline" { return (branchResult $branch false "offline") }
-                    if $pushed.state != "pushed" { error make { msg: $"($repo): push of new branch ($branch) failed\n($pushed.stderr)" } }
+                    if $pushed.state == "offline" { return ($pushed | upsert branch $branch) }
+                    if $pushed.state != "pushed" { pushRejected $repo $branch "" $local $pushed.stderr }
                     updateRemoteBranchRef $repo $branch $local
                     return { online: true, state: "pushed", branch: $branch, pushed: (commitsToPush $repo "" $local) }
                 }
@@ -206,16 +221,16 @@
                 if not $diff.kept {
                     if $on_local_rewrite != null and (do $on_local_rewrite $base $local) {
                         let pushed = (pushCandidate $repo $branch $"refs/heads/($branch)" $base)
-                        if $pushed.state == "offline" { return (branchResult $branch false "offline") }
-                        if $pushed.state != "pushed" { error make { msg: $"($repo): push of rewritten branch ($branch) failed\n($pushed.stderr)" } }
+                        if $pushed.state == "offline" { return ($pushed | upsert branch $branch) }
+                        if $pushed.state != "pushed" { pushRejected $repo $branch $base $local $pushed.stderr }
                         updateRemoteBranchRef $repo $branch $local
                         return { online: true, state: "pushed", branch: $branch, diff: $diff, accepted: $base, candidate: $local, pushed: (commitsToPush $repo $base $local) }
                     }
                     return { online: true, state: "catastrophe", direction: "local", branch: $branch, diff: $diff, accepted: $base, candidate: $local }
                 }
                 let pushed = (pushCandidate $repo $branch $"refs/heads/($branch)" $base)
-                if $pushed.state == "offline" { return (branchResult $branch false "offline") }
-                if $pushed.state != "pushed" { error make { msg: $"($repo): push of branch ($branch) failed\n($pushed.stderr)" } }
+                if $pushed.state == "offline" { return ($pushed | upsert branch $branch) }
+                if $pushed.state != "pushed" { pushRejected $repo $branch $base $local $pushed.stderr }
                 updateRemoteBranchRef $repo $branch $local
                 return { online: true, state: "pushed", branch: $branch, diff: null, accepted: $base, candidate: $local, pushed: (commitsToPush $repo $base $local) }
             }
@@ -225,17 +240,22 @@
             if not $localDiff.kept { return (catastropheResult "local" $branch $localDiff $base $local) }
             let replay = (gitSafe $repo replay --onto $candidate $"($base)..refs/heads/($branch)" --ref-action=print | complete)
             if $replay.exit_code != 0 {
-                let merge = (gitSafe $repo merge-tree --write-tree --name-only --no-messages $candidate $local | complete)
-                let conflicts = if $merge.exit_code == 1 { $merge.stdout | lines | skip 1 } else { [] }
-                return { online: true, state: "conflict", branch: $branch, conflictFiles: $conflicts }
+                let merge = (gitSafe $repo merge-tree --write-tree --name-only --no-messages -z $candidate $local | complete)
+                let entries = ($merge.stdout | split row (char nul) | where { |entry| $entry != "" })
+                let conflicts = if $merge.exit_code == 1 { $entries | skip 1 | uniq } else { [] }
+                let patch = if ($conflicts | is-not-empty) {
+                    gitSafe $repo --literal-pathspecs --no-pager diff --no-color --no-ext-diff --no-textconv $candidate $entries.0 -- ...$conflicts | complete | diagnosticOutput $in
+                } else { "No conflict hunks available from endpoint merge." }
+                let evidence = $"($replay.stdout)($replay.stderr)\nEndpoint merge diagnostic, not the per-commit replay:\n($patch)\n(revisionEvidence $repo $candidate $local)"
+                return { online: true, state: "conflict", branch: $branch, conflictFiles: $conflicts, evidence: $evidence }
             }
             if not ($replay.stdout | str trim | is-empty) { $replay.stdout | gitSafe $repo update-ref --stdin }
             updateRemoteBranchRef $repo $branch $candidate
             let replayed = (gitOut $repo rev-parse $"refs/heads/($branch)")
             if $replayed != $candidate {
                 let pushed = (pushCandidate $repo $branch $"refs/heads/($branch)" $candidate)
-                if $pushed.state == "offline" { return { online: false, state: "offline", branch: $branch, diff: $remoteDiff, pushed: (commitsToPush $repo $candidate $replayed) } }
-                if $pushed.state != "pushed" { error make { msg: $"($repo): push of replayed branch ($branch) failed\n($pushed.stderr)" } }
+                if $pushed.state == "offline" { return { online: false, state: "offline", branch: $branch, stderr: $pushed.stderr, diff: $remoteDiff, pushed: (commitsToPush $repo $candidate $replayed) } }
+                if $pushed.state != "pushed" { pushRejected $repo $branch $candidate $replayed $pushed.stderr }
                 updateRemoteBranchRef $repo $branch $replayed
                 return { online: true, state: "pushed", branch: $branch, diff: $remoteDiff, accepted: $base, candidate: $replayed, pushed: (commitsToPush $repo $candidate $replayed) }
             }

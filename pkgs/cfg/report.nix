@@ -120,6 +120,59 @@
                 printHistoryCommit $repo "A" $commit --mtime
             }
         }
+        def cleanDiagnostic [line: string] {
+            $line | ansi strip | str replace --all --regex '[\x00-\x08\x0b-\x1f\x7f-\x9f]' ""
+        }
+        def printPatchLine [line: string] {
+            let color = if ($line | str starts-with "diff ") { $REPORT_COLOR.whiteBold
+            } else if ($line | str starts-with "@@") { $REPORT_COLOR.cyan
+            } else if ($line | str starts-with "+") { $REPORT_COLOR.green
+            } else if ($line | str starts-with "-") { $REPORT_COLOR.red
+            } else { $REPORT_COLOR.reset }
+            print $"($REPORT_INDENT.detail)($color)($line)($REPORT_COLOR.reset)"
+        }
+        def syncEvidence [repo: string, branch: string, text: string, --quiet, --preview] {
+            if ($text | is-empty) { return }
+            let limit = 240
+            let lines = ($text | lines)
+            let evidence = ($lines | take $limit | each { |line|
+                let clean = (cleanDiagnostic $line)
+                if ($clean | str length) > 900 { $"($clean | str substring 0..<900) [line truncated]" } else { $clean }
+            })
+            let evidence = if ($lines | length) > $limit { $evidence | append "[report truncated]" } else { $evidence }
+            if not $preview {
+                let source = ($env.SUDO_USER? | default "root")
+                let logged = ($evidence | each { |line| $"($repo)/($branch) [by ($source)] ($line)" } | str join "\n" | ^${bin.logger} --size 4096 -t nixos-config | complete)
+                if $logged.exit_code != 0 { print -e $"($repo)/($branch): could not write sync diagnostics to the journal" }
+            }
+            if not $quiet {
+                for line in $evidence { printPatchLine $line }
+            }
+        }
+        def diagnosticOutput [result: record] {
+            if $result.exit_code == 0 { $result.stdout } else { $"Git diagnostic failed, exit ($result.exit_code): ($result.stderr)" }
+        }
+        def evidencePaths [] {
+            [ ":(glob)**/*.nix" ":(glob)**/flake.lock" ":(glob)**/sudo*" ]
+        }
+        def revisionEvidence [repo: string, accepted: string, candidate: string] {
+            if $candidate == "" { return $"accepted=($accepted); candidate unavailable" }
+            let range = if $accepted == "" { $candidate } else { $"($accepted)...($candidate)" }
+            let history = (gitSafe $repo --no-pager log --no-color --max-count=20 --left-right --stat --no-ext-diff --no-textconv '--format=%m %H %s%n  Author: %an <%ae> %aI%n  Committer: %cn <%ce> %cI' $range -- | complete | diagnosticOutput $in)
+            let endpoints = if $accepted == "" {
+                gitSafe $repo --no-pager show --format= --no-color --no-ext-diff --no-textconv --patch $candidate -- ...(evidencePaths) | complete | diagnosticOutput $in
+            } else {
+                gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --patch $accepted $candidate -- ...(evidencePaths) | complete | diagnosticOutput $in
+            }
+            let history = ($history | lines | take 110 | str join "\n")
+            $"accepted=($accepted); candidate=($candidate)\nCommits on either side, up to 20, stats up to 110 lines:\n($history)\nEndpoint patch for Nix, lock and sudo files:\n($endpoints)"
+        }
+        def rewriteEvidence [repo: string, branch: string, result: record, --quiet, --preview] {
+            let direction = $result.direction
+            let reason = $result.diff.reason? | default "history"
+            let evidence = (revisionEvidence $repo $result.accepted $result.candidate)
+            syncEvidence $repo $branch $"Rewrite from ($direction): ($reason)\n($evidence)" --quiet=$quiet --preview=$preview
+        }
         def printCatastrophe [repo: string, diff: record] {
             let reason = if ($diff.reason? | default "") == "narHash" { "narHash changed for the same rev" } else { $"($diff.deleted | length) commits deleted" }
             print -e $"($REPORT_INDENT.item)($REPORT_COLOR.redBold)CATASTROPHE: ($reason), branch skipped($REPORT_COLOR.reset)"
@@ -152,6 +205,7 @@
             }
             printSectionHeading "remote"
             printCatastrophe $repo $result.diff
+            rewriteEvidence $repo $branch $result --quiet
             printLocalDiff $repo ($result.localFiles? | default []) []
             mkdir ($marker | path dirname)
             $result.candidate | save --force $marker
@@ -195,6 +249,7 @@
                     if ($result.localFiles? | default [] | is-empty) { printSectionHeading "local" }
                     printCatastrophe $repo $result.diff
                 }
+                rewriteEvidence $repo $branch $result --quiet=$quiet
                 return true
             }
             if $result.state == "both-moved" {
@@ -206,7 +261,9 @@
                 printBranchHeading $branch
                 let files = $result.conflictFiles? | default []
                 let where = if ($files | is-empty) { "" } else { " in " + ($files | str join ", ") }
-                print $"($REPORT_INDENT.section)($REPORT_COLOR.redBold)Merge conflict($where), branch skipped($REPORT_COLOR.reset)"
+                print $"($REPORT_INDENT.section)($REPORT_COLOR.redBold)Replay failed($where), branch skipped($REPORT_COLOR.reset)"
+                for file in $files { printFileLine $REPORT_INDENT.item "U" $file "" }
+                syncEvidence $repo $branch $result.evidence --quiet=$quiet
                 return true
             }
             let diff = $result.diff?

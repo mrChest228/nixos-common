@@ -82,22 +82,24 @@
             { kept: $kept, reason: (if $kept { "" } else { "history" }), deleted: $deleted, added: $added, events: $events }
         }
         # Confirm before accepting a rewritten history.
-        def confirmRewrite [repo: string, accepted: string, candidate: string] {
+        def confirmRewrite [repo: string, branch: string, accepted: string, candidate: string] {
             if not (is-terminal --stdin) { return false }
             let diff = (historyDiff $repo $accepted $candidate)
             printRepoHeading $repo
-            printBranchHeading (repoBranch $repo)
+            printBranchHeading $branch
             printSectionHeading "remote"
             printCatastrophe $repo $diff
+            rewriteEvidence $repo $branch { direction: "remote", diff: $diff, accepted: $accepted, candidate: $candidate } --preview
             confirmHuman "take origin's history?"
         }
-        def confirmLocalRewrite [repo: string, accepted: string, candidate: string] {
+        def confirmLocalRewrite [repo: string, branch: string, accepted: string, candidate: string] {
             if not (is-terminal --stdin) { return false }
             let diff = (historyDiff $repo $accepted $candidate)
             printRepoHeading $repo
-            printBranchHeading (repoBranch $repo)
+            printBranchHeading $branch
             printSectionHeading "local"
             printCatastrophe $repo $diff
+            rewriteEvidence $repo $branch { direction: "local", diff: $diff, accepted: $accepted, candidate: $candidate } --preview
             confirmHuman "push local history?"
         }
 ''

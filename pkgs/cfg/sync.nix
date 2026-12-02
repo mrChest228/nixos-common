@@ -13,7 +13,17 @@
             mut ok = true
             mut anyPrinted = false
             for repo in $repos {
-                if $quiet and (fetchedWithin $repo 90sec) { continue }  # the NM hook may fire right after a timer run
+                let recent = (try {
+                    $quiet and (fetchedWithin $repo 90sec)
+                } catch { |e|
+                    reportProblem $repo ($e.msg? | default $"($e)") --quiet=$quiet
+                    null
+                })
+                if $recent == null {
+                    $ok = false
+                    continue
+                }
+                if $recent { continue }  # the NM hook may fire right after a timer run
                 let current = (repoBranch $repo)
                 let local = (repoBranches $repo)
                 let branches = if ($branch | is-not-empty) {
@@ -25,7 +35,7 @@
                     } else if $quiet {
                         repoSyncBranch $repo $branch
                     } else {
-                        repoSyncBranch $repo $branch --on-rewrite { |a, c| confirmRewrite $repo $a $c } --on-local-rewrite { |a, c| confirmLocalRewrite $repo $a $c }
+                        repoSyncBranch $repo $branch --on-rewrite { |a, c| confirmRewrite $repo $branch $a $c } --on-local-rewrite { |a, c| confirmLocalRewrite $repo $branch $a $c }
                     }
                 } --quiet=$quiet)
                 $ok = $ok and $batch.ok
@@ -39,18 +49,18 @@
         # the checked-out branch: rebase the worktree (autostash), then push; --quiet never accepts rewrites
         def syncCurrentBranch [repo: string, branch: string, --quiet] {
             let fetched = (repoSync $repo)
-            let sync = if $fetched.state? == "catastrophe" and not $quiet and (confirmRewrite $repo $fetched.accepted $fetched.candidate) {
+            let sync = if $fetched.state? == "catastrophe" and not $quiet and (confirmRewrite $repo $branch $fetched.accepted $fetched.candidate) {
                 applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten
             } else {
                 $fetched
             }
             if $sync.state? == "catastrophe" { return $sync }
-            if not $sync.online { return (branchResult $branch false "offline") }
+            if not $sync.online { return ($sync | upsert branch $branch) }
             let files = (worktreeFiles $repo)
             let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")
             let local = (gitOut $repo rev-parse HEAD)
             let commits = (commitsToPush $repo $remote $local)
-            let pushed = if $quiet { repoPush $repo --report } else { repoPush $repo --report --on-rewrite { |a, c| confirmLocalRewrite $repo $a $c } }
+            let pushed = if $quiet { repoPush $repo --report } else { repoPush $repo --report --on-rewrite { |a, c| confirmLocalRewrite $repo $branch $a $c } }
             if $pushed.state == "catastrophe" { ($pushed | upsert localFiles $files) | upsert remoteDiff $sync.diff? } else { branchReport $sync $pushed $branch $files $commits }
         }
 ''
