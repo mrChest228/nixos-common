@@ -1,4 +1,6 @@
-{ lib, pkgs, vars, com }: rec {
+{ lib, pkgs, vars, com }: let
+    toNu = import ../lib/toNu.nix;
+in rec {
     # every external the scripts run, by absolute path: store paths for packages, the running system's for what must
     # match it (nix, systemctl, switch-to-configuration), the setuid wrapper for sudo
     bin = {
@@ -28,13 +30,13 @@
         "switch-to-configuration" = "/run/current-system/bin/switch-to-configuration";
         sudo = "/run/wrappers/bin/sudo";
     };
-    # nushell list literal of the users whose Home Manager these scripts switch and whose hm/<user> dirs they check
-    hmUsersNuList = "[ ${lib.concatMapStringsSep " " (u: "\"${u}\"") vars.users} ]";
-    # PATH for root scripts as a nushell list literal. sudo keeps the caller's PATH on NixOS, so the impl
+    # Nushell list of users with Home Manager and hm/<user> dirs.
+    hmUsersNuList = toNu vars.users;
+    # PATH for root scripts as a Nushell list. sudo keeps the caller's PATH on NixOS, so the impl
     # replaces it: a fake nix/git earlier in the user's PATH would otherwise run as root. Everything the
     # scripts run themselves is called by full path; PATH only serves programs those start by name:
     #   /run/current-system/sw/bin  nh runs nix and nixos-rebuild by name; nix/HM activation may call systemctl
-    childPathNuList = "[ \"/run/current-system/sw/bin\" ]";
+    childPathNuList = toNu [ "/run/current-system/sw/bin" ];
     # Command that may only run as root and never alongside another config command.
     # Started by a non-root user it re-runs itself through sudo (so sudo asks for the password unless a
     # NOPASSWD rule matches); as root it runs the impl under flock /run/nixos-config.lock. flock waits

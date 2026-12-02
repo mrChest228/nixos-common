@@ -1,11 +1,11 @@
-{ lib, vars, bin }:
+{ vars, bin, hmUsersNuList }:
 ''
         # Git runs here as root, so pulled/created files are root-owned; this fixes ownership under ${vars.configPath}.
         # Only wrong entries are touched: chown bumps ctime -> git rescans every file, and the path
         # unit below would retrigger itself forever.
         def "main perms" [] {
             let firstUser = "${builtins.head vars.users}"
-            let users = [ ${lib.concatMapStringsSep " " (u: "\"${u}\"") vars.users} ]
+            let users = ${hmUsersNuList}
             let foreign = (foreignHmDirs)
             let prunes = ($foreign | each { |d| [ "-path" $d "-prune" "-o" ] } | flatten)
             for repo in ([ "${vars.configPath}/common" ] ++ (hostRepos)) {
