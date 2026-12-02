@@ -97,14 +97,39 @@
               "No route to host" "Connection timed out" "Connection refused" ]
             | any { |pat| $stderr | str contains $pat }
         }
+        def renameReplayBase [repo: string, accepted: string, candidate: string, localDiff: record] {
+            let renamed = ($localDiff.events | where { |event| $event.oldHash? == $accepted } | first | default null)
+            if $renamed == null { return null }
+            # Recreate the linear upstream suffix on the renamed prefix, keeping all of its trees.
+            let upstream = (historyRange $repo $"($accepted)..($candidate)")
+            mut previous = $accepted
+            mut onto = $renamed.newHash
+            for commit in $upstream {
+                if $commit.parents != $previous {
+                    error make { msg: $"($repo): origin is not a linear continuation of ($accepted); local rename retained, resolve manually" }
+                }
+                $onto = (historyCommit $repo $commit.hash $onto --require-unsigned)
+                $previous = $commit.hash
+            }
+            if $previous != $candidate {
+                error make { msg: $"($repo): could not replay origin ($candidate); local rename retained" }
+            }
+            { upstream: $renamed.newHash, onto: $onto }
+        }
         def applyRepoSync [repo: string, gitDir: string, branch: string, accepted: any, candidate: string, diff: any, --rewritten] {
             let local = (gitOut $repo rev-parse HEAD)
-            gitSafe $repo update-ref $"refs/remotes/origin/($branch)" $candidate
+            let rename = if $accepted != null and $accepted != $candidate and $local != $accepted and (gitSafe $repo merge-base --is-ancestor $accepted $local | complete | get exit_code) == 1 {
+                renameReplayBase $repo $accepted $candidate (historyDiff $repo $accepted $local)
+            } else { null }
+            let tracking = $"refs/remotes/origin/($branch)"
+            if $rename == null { gitSafe $repo update-ref $tracking $candidate }
             # files changed only by mtime make --autostash bail out; refresh the index stat info first (nonzero when real changes exist)
             try { gitSafe $repo update-index -q --really-refresh } catch { }
             let stashCount = (gitSafe $repo stash list | complete | get stdout | lines | length)  # baseline for the autostash check below
             # Replay only commits after accepted history; removed commits stay removed.
-            let rebase = if $accepted != null {
+            let rebase = if $rename != null {
+                gitSafe $repo -c stash.index=true rebase --autostash --quiet --onto $rename.onto $rename.upstream | complete
+            } else if $accepted != null {
                 gitSafe $repo -c stash.index=true rebase --autostash --quiet --onto $candidate $accepted | complete
             } else {
                 gitSafe $repo -c stash.index=true rebase --autostash --quiet $candidate | complete
@@ -120,6 +145,7 @@
                 let evidence = (revisionEvidence $repo $candidate $local)
                 error make { msg: $"($repo): rebase failed\n($abort); REBASE_HEAD=($stopped)\n($rebase.stdout)($rebase.stderr)\nUnmerged paths:\n($unmerged)\nConflict patch before abort:\n($patch)\n($evidence)" }
             }
+            if $rename != null { gitSafe $repo update-ref $tracking $candidate $accepted }
             # --autostash keeps the stash entry (and drops the changes from the worktree) when it can't re-apply cleanly
             let stashes = (gitOut $repo stash list '--format=%gd %H %cI %s')
             if (($stashes | lines | length) > $stashCount) or ($rebase.stderr | str contains "safe in the stash") { error make { msg: $"($repo): local changes were kept in the stash, apply it manually\n($stashes | lines | first)\n($rebase.stderr)" } }
@@ -252,7 +278,14 @@
             let localDiff = (historyDiff $repo $base $local)
             if not $remoteDiff.kept { if $on_rewrite == null or not (do $on_rewrite $base $candidate) { return (catastropheResult "remote" $branch $remoteDiff $base $candidate) } }
             if not $localDiff.kept { return (catastropheResult "local" $branch $localDiff $base $local) }
-            let replay = (gitSafe $repo replay --onto $candidate $"($base)..refs/heads/($branch)" --ref-action=print | complete)
+            let rename = (renameReplayBase $repo $base $candidate $localDiff)
+            let onto = $rename.onto? | default $candidate
+            let upstream = $rename.upstream? | default $base
+            let replay = if $rename != null and $upstream == $local {
+                { exit_code: 0, stdout: $"update refs/heads/($branch) ($onto) ($local)(char nl)" }
+            } else {
+                gitSafe $repo replay --onto $onto $"($upstream)..refs/heads/($branch)" --ref-action=print | complete
+            }
             if $replay.exit_code != 0 {
                 let merge = (gitSafe $repo merge-tree --write-tree --name-only --no-messages -z $candidate $local | complete)
                 let entries = ($merge.stdout | split row (char nul) | where { |entry| $entry != "" })

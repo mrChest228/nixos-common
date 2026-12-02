@@ -11,6 +11,28 @@
                 { hash: ($fields | get 0), tree: ($fields | get 1), subject: ($fields | get 2), date: ($fields | get 3), parents: ($fields | get 4) }
             }
         }
+        def historyCommit [repo: string, old: string, parent: string, replacement?: string, --require-unsigned] {
+            let raw = (gitSafe $repo cat-file commit $old | complete)
+            if $raw.exit_code != 0 { error make { msg: $"($repo): cannot read commit ($old)\n($raw.stderr)" } }
+            let separator = ($raw.stdout | str index-of "\n\n")
+            let headers = ($raw.stdout | str substring 0..<$separator)
+            if $require_unsigned and ($headers | lines | any { |line| $line =~ '^gpgsig(?:-sha256)? ' }) {
+                error make { msg: $"($repo): upstream commit ($old) is signed; cannot replay it automatically to preserve the local rename" }
+            }
+            let message = if $replacement == null { $raw.stdout | str substring ($separator + 2).. } else { $replacement }
+            let tree = (gitOut $repo rev-parse $"($old)^{tree}")
+            let author = { name: (gitOut $repo log -1 --format=%an $old), email: (gitOut $repo log -1 --format=%ae $old), date: (gitOut $repo log -1 --format=%aI $old) }
+            let result = (with-env {
+                GIT_AUTHOR_NAME: $author.name
+                GIT_AUTHOR_EMAIL: $author.email
+                GIT_AUTHOR_DATE: $author.date
+            } {
+                let parents = if $parent == "" { [] } else { [ "-p" $parent ] }
+                $message | gitSafe $repo commit-tree $tree ...$parents -F - | complete
+            })
+            if $result.exit_code != 0 { error make { msg: $"($repo): commit-tree failed\n($result.stderr)" } }
+            $result.stdout | str trim
+        }
         def historyCommits [repo: string, hashes: list<string>] {
             if ($hashes | is-empty) { return [] }
             let result = (gitSafe $repo log --no-walk=unsorted '--format=%H%x1f%s%x1f%ad' '--date=format:%Y-%m-%d %H:%M:%S' ...$hashes | complete)
