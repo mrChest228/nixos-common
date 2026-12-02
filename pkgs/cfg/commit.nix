@@ -23,7 +23,7 @@
             mut anyPrinted = false
 
             if $doCommon {
-                let sync = (repoSync $common --pause)
+                let sync = (syncBeforeLocalChange $common --pause)
                 if $sync.online { clearCatastropheMarker $common (repoBranch $common) }
                 let printed = (commitAndPush $common $msg $sync.diff? --no-add=$no_add --preview)
                 $anyPrinted = $anyPrinted or $printed
@@ -36,7 +36,7 @@
             }
 
             for repo in $repos {
-                let sync = (repoSync $repo --pause)
+                let sync = (syncBeforeLocalChange $repo --pause)
                 if $sync.online { clearCatastropheMarker $repo (repoBranch $repo) }
                 # re-lock only when common's HEAD actually moved
                 if not $single and (lockedRev $repo) != (gitOut $common rev-parse HEAD) {  # common's current commit

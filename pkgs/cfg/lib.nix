@@ -96,6 +96,10 @@
         }
         def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add, --preview] {
             let changes = (commitRepo $repo $message --no-add=$no_add --preview=$preview)
+            if (repoHeld $repo) {
+                warnHeld $repo
+                return true
+            }
             let branch = (repoBranch $repo)
             let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")
             let local = (gitOut $repo rev-parse HEAD)

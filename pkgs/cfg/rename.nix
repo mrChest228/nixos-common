@@ -91,8 +91,8 @@
             let distance = if $offset < 0 { 0 - $offset } else { $offset }
 
             # sync first, so the last commit and the lease are fresh
-            repoSync $target
-            repoSync $common
+            syncBeforeLocalChange $target | ignore
+            if $target != $common { syncBeforeLocalChange $common | ignore }
 
             let targetRevision = if $distance == 0 {
                 gitOut $target rev-parse HEAD
@@ -133,11 +133,12 @@
                     rewriteCommitHistory $common $commonRevision $newMsg
                 }
                 # a rejected push stops the rename instead of retrying with half-renamed repos
-                repoPush $common --no-retry
+                if (repoHeld $common) { warnHeld $common } else { repoPush $common --no-retry }
                 if not $single {
                     for repo in (hostRepos) {
                         # repos still locked on the old common rev get their lock bumped
                         if (lockedRev $repo) == $oldCommonRev {
+                            if (repoHeld $repo) { checkRepoState $repo | ignore }
                             updateCommonLock $repo
                             # target's new lock goes into its amend below; other repos get their own commit
                             if $repo != $target { commitAndPush $repo $"${vars.host}: Common flake has been updated" | ignore } else { $targetRelocked = true }
@@ -158,7 +159,7 @@
                         silent { gitSafe $target commit --only -m $"${vars.host}: Common flake has been updated" -- flake.lock }
                     }
                 }
-                repoPush $target --no-retry
+                if (repoHeld $target) { warnHeld $target } else { repoPush $target --no-retry }
             }
             repairRepoPerms $repos
         }

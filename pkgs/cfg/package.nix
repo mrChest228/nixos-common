@@ -8,8 +8,8 @@
 #     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order
 #   cfg sync [--host (-h) <host|cur|com>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm a rewritten history
 #   cfg perms — repair config repository permissions
-#   cfg hold [repo|path|all|com|cur] — list or pause cfg sync for the target
-#   cfg unhold <repo|path|all|com|cur> — resume cfg sync for the target
+#   cfg hold [repo|path|all|com|cur] — list holds or pause cfg fetch/push; local commits and renames still work
+#   cfg unhold <repo|path|all|com|cur> — resume cfg fetch/push for the target
 # Examples:
 #   cfg commit "niri: blur"
 #   cfg rename "niri: blur"

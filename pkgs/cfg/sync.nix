@@ -23,8 +23,7 @@
             mut skipped = false
             for repo in $repos {
                 let status = (try {
-                    let held = (holdPath $repo)
-                    if ($held | path exists) {
+                    if (repoHeld $repo) {
                         "sync is held; run cfg unhold to resume"
                     } else {
                         let gitDir = (gitDirectory $repo)

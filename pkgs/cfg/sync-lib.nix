@@ -137,6 +137,13 @@
             let candidate = $fetch.candidate
             let acceptedResult = (gitSafe $repo rev-parse -q --verify $"origin/($branch)" | complete)
             let accepted = if $acceptedResult.exit_code == 0 { $acceptedResult.stdout | str trim } else { null }
+            if $candidate == $accepted {
+                let local = (gitOut $repo rev-parse HEAD)
+                # Rebasing a message-only rename onto its original commit drops the rename.
+                if $local == $candidate or (historyDiff $repo $candidate $local).kept {
+                    return { online: true, state: "up-to-date" }
+                }
+            }
             let diff = if $accepted == null { null } else { historyDiff $repo $accepted $candidate }
             if $accepted != null and not $diff.kept { return ((catastropheResult "remote" $branch $diff $accepted $candidate (worktreeFiles $repo)) | upsert gitDir $gitDir) }
             applyRepoSync $repo $gitDir $branch $accepted $candidate $diff

@@ -4,6 +4,19 @@
         def holdPath [repo: string] {
             [$HOLD_DIR ($repo | path basename)] | path join
         }
+        def repoHeld [repo: string] {
+            holdPath $repo | path exists
+        }
+        def warnHeld [repo: string] {
+            print -e $"($REPORT_COLOR.yellowBold)($repo): repo on hold, not pushed($REPORT_COLOR.reset)"
+        }
+        def syncBeforeLocalChange [repo: string, --pause] {
+            if (repoHeld $repo) {
+                checkRepoState $repo | ignore
+                return { online: false }
+            }
+            repoSync $repo --pause=$pause
+        }
         def holdTargets [target: string] {
             if $target == "all" { return (configRepos | where { |r| ($r | path join ".git" | path exists) }) }
             if ($target | str contains "/") or $target == "." {
