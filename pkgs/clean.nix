@@ -8,7 +8,7 @@ let
     scripts = import ./_lib.nix { inherit lib pkgs vars com; };
 in pkgs.writeScriptBin "clean" ''
     #!${pkgs.nushell}/bin/nu -n
-    $env.PATH = ${scripts.binPathNuList}
+    $env.PATH = ${scripts.childPathNuList}
     def main [] {
         if not (is-admin) { exec ${scripts.bin.sudo} ($env.CURRENT_FILE | path expand) }
         let job = (^${scripts.bin.systemctl} show -P ExecStart nh-clean.service | parse -r 'path=(?<path>\S+)' | get 0.path)

@@ -34,7 +34,7 @@
     # replaces it: a fake nix/git earlier in the user's PATH would otherwise run as root. Everything the
     # scripts run themselves is called by full path; PATH only serves programs those start by name:
     #   /run/current-system/sw/bin  nh runs nix and nixos-rebuild by name; nix/HM activation may call systemctl
-    binPathNuList = "[ \"/run/current-system/sw/bin\" ]";
+    childPathNuList = "[ \"/run/current-system/sw/bin\" ]";
     # Command that may only run as root and never alongside another config command.
     # Started by a non-root user it re-runs itself through sudo (so sudo asks for the password unless a
     # NOPASSWD rule matches); as root it runs the impl under flock /run/nixos-config.lock. flock waits
@@ -46,7 +46,7 @@
         # real script lives in the store: sudoers can only point at files users can't edit
         impl = pkgs.writeScript "${name}-impl" ''
             #!${pkgs.nushell}/bin/nu -n
-            $env.PATH = ${binPathNuList}
+            $env.PATH = ${childPathNuList}
             use ${com + /sys/my-std.nu} *
             ${text}
         '';

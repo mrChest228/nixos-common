@@ -15,7 +15,7 @@ let
     scripts = import ./_lib.nix { inherit lib pkgs vars com; };
 in pkgs.writeScriptBin "gen" ''
     #!${pkgs.nushell}/bin/nu -n
-    $env.PATH = ${scripts.binPathNuList}
+    $env.PATH = ${scripts.childPathNuList}
     # root-only subcommands re-run the whole command through sudo when started by a user
     def rootOrSudo [...args: string] {
         if not (is-admin) { exec ${scripts.bin.sudo} ($env.CURRENT_FILE | path expand) ...$args }
