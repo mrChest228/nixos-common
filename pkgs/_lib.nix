@@ -37,71 +37,75 @@
     #   /run/current-system/sw/bin  nh runs nix and nixos-rebuild by name; nix/HM activation may call systemctl
     childPathNuList = "[ \"/run/current-system/sw/bin\" ]";
     lockRunner = pkgs.writeScript "nixos-config-lock" ''
-        #!${pkgs.runtimeShell}
-        set -u
-        mode=$1 label=$2 impl=$3
-        shift 3
-        lock_dir=/run/nixos-config
-        lock_fds=()
-        ${bin.mkdir} -p -m 0700 -- "$lock_dir" || exit 1
-
-        lock_repo() {
-            local repo=$1 wait=3 tries=5 fd file rc owner message
-            [[ $repo =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || exit 1
-            file=$lock_dir/$repo.lock
-            if [[ $mode == sync-quiet ]]; then wait=0; tries=1; fi
-            exec {fd}<>"$file" || exit 1
-            while (( tries-- > 0 )); do
-                if ${bin.flock} -E 75 -w "$wait" "$fd"; then
-                    lock_fds+=("$fd")
-                    printf 'PID=%s user=%s command=%s\n' "$BASHPID" "${"$"}{SUDO_USER:-root}" "$label" > "$file" || exit 1
-                    return 0
-                else
-                    rc=$?
-                    if (( rc != 75 )); then exit 1; fi
-                fi
-            done
-            owner=$(<"$file")
-            message="$repo: lock busy, skipped $label; holder: ${"$"}{owner:-unavailable}"
-            if [[ $mode == sync-quiet ]]; then
-                ${bin.logger} -t nixos-config -- "$message"
-            else
-                printf '\033[33m%s\033[0m\n' "$message" >&2
-            fi
-            return 75
+        #!${pkgs.nushell}/bin/nu -n
+        def --wrapped acquire [mode: string, label: string, repo: string, ...args: string] {
+            let file = $"/run/nixos-config/($repo).lock"
+            let quiet = $mode == "sync-quiet"
+            let wait = if $quiet { "0" } else { "3" }
+            for _ in 1..(if $quiet { 1 } else { 5 }) {
+                let rc = (try {
+                    ^${bin.flock} --close -E 75 -w $wait $file ${pkgs.nushell}/bin/nu -n $env.CURRENT_FILE held $mode $label $file ...$args
+                    0
+                } catch { |e| $e.exit_code? | default 1 })
+                if $rc != 75 { return $rc }
+            }
+            let owner = (try { open --raw $file | str trim } catch { "" })
+            let holder = if ($owner | is-empty) { "unavailable" } else { $owner }
+            let message = $"($repo): lock busy, skipped ($label); holder: ($holder)"
+            if $quiet {
+                ^${bin.logger} -t nixos-config -- $message
+            } else {
+                print -e $"(ansi yellow)($message)(ansi reset)"
+            }
+            75
         }
-        run_config() (
-            local fd
-            for fd in "${"$"}{lock_fds[@]}"; do exec {fd}>&-; done
-            exec "${pkgs.nushell}/bin/nu" -n "$impl" "$@"
-        )
 
-        repos=()
-        while [[ $1 != -- ]]; do repos+=("$1"); shift; done
-        shift
-        if [[ $mode == wait ]]; then
-            for repo in "${"$"}{repos[@]}"; do lock_repo "$repo" || exit 1; done
-            run_config "$@"
-            exit $?
-        fi
+        def --wrapped "main held" [mode: string, label: string, file: string, ...args: string] {
+            let owner = ($env.SUDO_USER? | default "root")
+            $"PID=($nu.pid) user=($owner) command=($label)(char nl)" | save --force $file
+            let separator = ($args | enumerate | where {|arg| $arg.item == "--" } | first | get index)
+            let more = ($args | take $separator)
+            let command = ($args | skip ($separator + 1))
+            let rc = (if ($more | is-empty) {
+                try { ^${pkgs.nushell}/bin/nu -n ...$command; 0 } catch { |e| $e.exit_code? | default 1 }
+            } else {
+                acquire $mode $label ($more | first) ...($args | skip 1)
+            })
+            # Reserve 75 for a timeout at this flock level.
+            exit (if $rc == 75 { 1 } else { $rc })
+        }
 
-        ok=0 reported=0
-        for repo in "${"$"}{repos[@]}"; do
-            (
-                lock_repo "$repo" || exit $?
-                run_config sync --host "$repo" --no-lock --batch "$@"
-            )
-            case $? in
-                0|77) reported=1 ;;
-                76) ;;
-                75) reported=1; if [[ $mode != sync-quiet ]]; then ok=1; fi ;;
-                *) ok=1 ;;
-            esac
-        done
-        if [[ $mode == sync && $ok == 0 && $reported == 0 ]]; then
-            printf '\033[90meverything up to date\033[0m\n'
-        fi
-        exit "$ok"
+        def --wrapped main [mode: string, label: string, impl: string, ...args: string] {
+            let separator = ($args | enumerate | where {|arg| $arg.item == "--" } | first | get index)
+            let repos = ($args | take $separator)
+            let flags = ($args | skip ($separator + 1))
+            for repo in $repos {
+                if $repo !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' { error make { msg: $"($repo): not a repo name" } }
+            }
+            ^${bin.mkdir} -p -m 0700 -- /run/nixos-config
+            if ($repos | is-empty) { exec ${pkgs.nushell}/bin/nu -n $impl ...$flags }
+            if $mode == "wait" {
+                let rc = (acquire $mode $label ($repos | first) ...($repos | skip 1) ...[ "--" $impl ] ...$flags)
+                exit (if $rc == 75 { 1 } else { $rc })
+            }
+            mut failed = false
+            mut reported = false
+            for repo in $repos {
+                match (acquire $mode $label $repo ...[ "--" $impl sync --host $repo --no-lock --batch ] ...$flags) {
+                    0 | 77 => { $reported = true }
+                    76 => { }
+                    75 => {
+                        $reported = true
+                        if $mode != "sync-quiet" { $failed = true }
+                    }
+                    _ => { $failed = true }
+                }
+            }
+            if $mode == "sync" and not $failed and not $reported {
+                print $"(ansi dark_gray)everything up to date(ansi reset)"
+            }
+            exit (if $failed { 1 } else { 0 })
+        }
     '';
     # Sudo and per-repo flock coordinate cfg commands; Git run by hand does not take these locks.
     mkRootConfigCommand = name: text: rec {
@@ -113,7 +117,7 @@
             def --wrapped withRepoLocks [mode: string, label: string, repos: list<string>, ...args: string] {
                 let names = ($repos | each { |repo| $repo | path basename } | uniq | sort)
                 let ordered = (if "common" in $names { [ "common" ] ++ ($names | where { |n| $n != "common" }) } else { $names })
-                exec ${pkgs.runtimeShell} ${lockRunner} $mode $label $env.CURRENT_FILE ...$ordered ...([ "--" ] ++ $args)
+                exec ${pkgs.nushell}/bin/nu -n ${lockRunner} $mode $label $env.CURRENT_FILE ...$ordered ...([ "--" ] ++ $args)
             }
             ${text}
         '';
