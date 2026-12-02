@@ -198,6 +198,7 @@
             with-env { _CFG_GIT_CONTEXT: { repo: $repo, dir: $dir } } { do $action $dir }
         }
         def --wrapped gitSafe [repo: string, ...args: string] {
+            let input = $in
             let indexLock = ([(gitDirectory $repo) "index.lock"] | path join)
             mut tries = 0
             while ($indexLock | path exists) and $tries < 5 {
@@ -205,7 +206,8 @@
                 $tries += 1
             }
             if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) was not released in 15 s; check for an active Git process before removing a stale lock" } }
-            ^${bin.git} -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c "core.sshCommand=${bin.ssh} -i /root/.ssh/nixos-config -o IdentitiesOnly=yes" ...$args
+            let gitArgs = [ -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c "core.sshCommand=${bin.ssh} -i /root/.ssh/nixos-config -o IdentitiesOnly=yes" ] ++ $args
+            if $input == null { ^${bin.git} ...$gitArgs } else { $input | ^${bin.git} ...$gitArgs }
         }
         # manual errors print in red; quiet errors go to the journal (with who ran the root command: sudo's caller, or
         # root itself for the services) and notify the first user

@@ -39,19 +39,6 @@
             if ($messages | length) != 1 { error make { msg: $RENAME_USAGE } }
             { message: ($messages | first), offset: $offset, host: $host, single: $single, noLock: $noLock }
         }
-        def historyCommit [repo: string, old: string, parent: string, message: string] {
-            let tree = (gitOut $repo rev-parse $"($old)^{tree}")
-            let author = { name: (gitOut $repo log -1 --format=%an $old), email: (gitOut $repo log -1 --format=%ae $old), date: (gitOut $repo log -1 --format=%aI $old) }
-            let result = (with-env {
-                GIT_AUTHOR_NAME: $author.name
-                GIT_AUTHOR_EMAIL: $author.email
-                GIT_AUTHOR_DATE: $author.date
-            } {
-                if $parent == "" { $message | gitSafe $repo commit-tree $tree -F - | complete } else { $message | gitSafe $repo commit-tree $tree -p $parent -F - | complete }
-            })
-            if $result.exit_code != 0 { error make { msg: $"($repo): commit-tree failed\n($result.stderr)" } }
-            $result.stdout | str trim
-        }
         def rewriteCommitHistory [repo: string, target: string, message: string] {
             let head = (gitOut $repo rev-parse HEAD)
             if (gitSafe $repo merge-base --is-ancestor $target $head | complete | get exit_code) != 0 { error make { msg: $"($repo): rename target is not an ancestor of HEAD" } }
@@ -65,10 +52,7 @@
             mut newHead = (historyCommit $repo $target $parent $targetMessage)
             let later = (gitSafe $repo rev-list --reverse $"($target)..($head)" | complete | get stdout | lines)
             for old in $later {
-                let raw = (gitSafe $repo cat-file commit $old | complete | get stdout)
-                let separator = ($raw | str index-of "\n\n")
-                let oldMessage = ($raw | str substring ($separator + 2)..)
-                $newHead = (historyCommit $repo $old $newHead $oldMessage)
+                $newHead = (historyCommit $repo $old $newHead)
             }
             gitSafe $repo update-ref HEAD $newHead $head
             $newHead
