@@ -12,7 +12,7 @@
                 if not ($repo | path exists) { continue }  # first boot: repos may not exist yet
                 let hm = $"($repo)/hm"
                 if ($hm | path exists) {
-                    ^${bin.find} $repo -path $hm -prune -o ! -user root -exec ${bin.chown} -h root {} +
+                    ^${bin.find} $repo -path $hm -prune -o ! -user root -exec ${bin.chown} -h root '{}' +
                     # hm belongs to root (1755) with an ACL for the first user; the sticky bit stops anyone
                     # from renaming hm/root — `mv hm/root x; mkdir hm/root` would feed root someone else's
                     # code on the next passwordless reconf. The ACL's mask shows up as group bits in stat
@@ -27,18 +27,18 @@
                         # files root evaluates must not be user-writable: update/reconf run without a
                         # password, that would be a passwordless path to root
                         let owner = if $name == "root" { "root" } else if ($users | any { |u| $u == $name }) { $name } else { $firstUser }
-                        ^${bin.find} $dir ! -user $owner -exec ${bin.chown} -h $owner {} +
+                        ^${bin.find} $dir ! -user $owner -exec ${bin.chown} -h $owner '{}' +
                     }
-                    ^${bin.find} $hm -mindepth 1 -maxdepth 1 ! -type d ! -user $firstUser -exec ${bin.chown} -h $firstUser {} +
+                    ^${bin.find} $hm -mindepth 1 -maxdepth 1 ! -type d ! -user $firstUser -exec ${bin.chown} -h $firstUser '{}' +
                 } else {
-                    ^${bin.find} $repo ! -user root -exec ${bin.chown} -h root {} +
+                    ^${bin.find} $repo ! -user root -exec ${bin.chown} -h root '{}' +
                 }
                 # modes: readable by all (dirs need +x to enter), executable stays as git has it,
                 # write only by the owner, no setuid/setgid (foreign dirs are pruned: never touched)
-                ^${bin.find} $repo ...$prunes ! -type l ! -path $hm -perm /022 -exec ${bin.chmod} go-w {} +
-                ^${bin.find} $repo ...$prunes ! -type l ! -path $hm -perm /6000 -exec ${bin.chmod} ug-s {} +
-                ^${bin.find} $repo ...$prunes -type d ! -path $hm ! -perm -555 -exec ${bin.chmod} a+rx {} +
-                ^${bin.find} $repo ...$prunes -type f ! -path $hm ! -perm -444 -exec ${bin.chmod} a+r {} +
+                ^${bin.find} $repo ...$prunes ! -type l ! -path $hm -perm /022 -exec ${bin.chmod} go-w '{}' +
+                ^${bin.find} $repo ...$prunes ! -type l ! -path $hm -perm /6000 -exec ${bin.chmod} ug-s '{}' +
+                ^${bin.find} $repo ...$prunes -type d ! -path $hm ! -perm -555 -exec ${bin.chmod} a+rx '{}' +
+                ^${bin.find} $repo ...$prunes -type f ! -path $hm ! -perm -444 -exec ${bin.chmod} a+r '{}' +
             }
             for d in $foreign {
                 reportProblem "cfg perms" $"foreign hm dir ($d): fix its owner and run cfg perms again" --quiet

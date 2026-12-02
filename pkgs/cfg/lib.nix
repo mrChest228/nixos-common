@@ -99,16 +99,25 @@
             }
             $files
         }
-        def commitRepo [repo: string, message: string, --no-add] {
+        def commitRepo [repo: string, message: string, --no-add, --preview] {
             if not $no_add { gitSafe $repo add . }
             let files = if $no_add { worktreeFiles $repo --unstaged-only } else { [] }
             let staged = (gitSafe $repo diff --cached --name-only | complete | get stdout)
             let committed = not ($staged | is-empty)
-            if $committed { silent { gitSafe $repo commit -m $message } }
+            if $committed {
+                if $preview and (is-terminal --stdout) {
+                    let diff = (gitSafe $repo --no-pager diff --cached --no-color --no-ext-diff --no-textconv --stat --patch -- | complete)
+                    if $diff.exit_code != 0 { error make { msg: $"($repo): could not preview staged changes\n($diff.stderr)" } }
+                    printRepoHeading $repo
+                    print $"($REPORT_INDENT.section)($REPORT_COLOR.section)Staged changes:($REPORT_COLOR.reset)"
+                    for line in ($diff.stdout | lines) { printPatchLine (cleanDiagnostic $line) }
+                }
+                silent { gitSafe $repo commit -m $message }
+            }
             { files: $files, committed: $committed }
         }
-        def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add] {
-            let changes = (commitRepo $repo $message --no-add=$no_add)
+        def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add, --preview] {
+            let changes = (commitRepo $repo $message --no-add=$no_add --preview=$preview)
             let branch = (repoBranch $repo)
             let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")
             let local = (gitOut $repo rev-parse HEAD)
