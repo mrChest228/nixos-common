@@ -94,9 +94,9 @@
             let stashCount = (gitSafe $repo stash list | complete | get stdout | lines | length)  # baseline for the autostash check below
             # Replay only commits after accepted history; removed commits stay removed.
             let rebase = if $accepted != null {
-                gitSafe $repo rebase --autostash --quiet --onto $candidate $accepted | complete
+                gitSafe $repo -c stash.index=true rebase --autostash --quiet --onto $candidate $accepted | complete
             } else {
-                gitSafe $repo rebase --autostash --quiet $candidate | complete
+                gitSafe $repo -c stash.index=true rebase --autostash --quiet $candidate | complete
             }
             if $rebase.exit_code != 0 {
                 if ($"($repo)/($gitDir)/rebase-merge" | path exists) or ($"($repo)/($gitDir)/rebase-apply" | path exists) { gitSafe $repo rebase --abort }
