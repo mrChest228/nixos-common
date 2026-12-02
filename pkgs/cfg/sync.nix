@@ -22,55 +22,21 @@
             mut anyPrinted = false
             mut skipped = false
             for repo in $repos {
-                let status = (try {
+                let outcome = (try {
                     if (repoHeld $repo) {
-                        "sync is held; run cfg unhold to resume"
+                        syncSkip $repo "sync is held; run cfg unhold to resume" --quiet=$quiet
                     } else {
-                        let gitDir = (gitDirectory $repo)
-                        let operation = (repoOperation $repo $gitDir --index)
-                        if $operation != null { $operation
-                        } else if $quiet and (fetchedWithin $repo 90sec) and not (repoHasPendingRefs $repo) { "recent"
-                        } else if $quiet and (with-env { GIT_OPTIONAL_LOCKS: "0" } { gitOut $repo status --porcelain } | is-not-empty) {
-                            "uncommitted changes"
-                        } else if (foreignHmDirs [ $repo ] | is-not-empty) { "foreign hm directory; fix ownership before syncing"
-                        } else { "ready" }
+                        withRepoGitDirectory $repo { |gitDir|
+                            syncOneRepo $repo $gitDir ($branch | default "") --all=$all --quiet=$quiet
+                        }
                     }
                 } catch { |e|
                     reportProblem $repo ($e.msg? | default $"($e)") --quiet=$quiet
-                    null
+                    { ok: false, printed: false, skipped: false }
                 })
-                if $status == null {
-                    $ok = false
-                    continue
-                }
-                if $status == "recent" { continue }
-                if $status != "ready" {
-                    if $quiet {
-                        syncEvidence $repo "sync" $"Skipped: ($status)" --quiet
-                    } else {
-                        print -e $"($REPORT_COLOR.yellowBold)($repo): sync skipped: ($status)($REPORT_COLOR.reset)"
-                    }
-                    $skipped = true
-                    continue
-                }
-                let current = (repoBranch $repo)
-                let local = (repoBranches $repo)
-                let branches = if ($branch | is-not-empty) {
-                    if $branch in $local { [ $branch ] } else { [] }
-                } else if $all or $quiet { $local } else { [ $current ] }
-                let batch = (runRepoBranches $repo $branches { |repo, branch|
-                    if $branch == $current {
-                        syncCurrentBranch $repo $branch --quiet=$quiet
-                    } else if $quiet {
-                        repoSyncBranch $repo $branch
-                    } else {
-                        repoSyncBranch $repo $branch --on-rewrite { |a, c| confirmRewrite $repo $branch $a $c } --on-local-rewrite { |a, c| confirmLocalRewrite $repo $branch $a $c }
-                    }
-                } --quiet=$quiet)
-                $ok = $ok and $batch.ok
-                let printed = (printRepoResults $repo $batch.results --quiet=$quiet)
-                $anyPrinted = $anyPrinted or $printed
-                repairRepoPerms [ $repo ]
+                $ok = $ok and $outcome.ok
+                $anyPrinted = $anyPrinted or $outcome.printed
+                $skipped = $skipped or $outcome.skipped
             }
             if not $ok { exit 1 }
             if $batch {
@@ -79,6 +45,39 @@
                 exit 76
             }
             if not $quiet and not $anyPrinted and not $skipped { printEverythingUpToDate }
+        }
+        def syncSkip [repo: string, reason: string, --quiet] {
+            if $quiet {
+                syncEvidence $repo "sync" $"Skipped: ($reason)" --quiet
+            } else {
+                print -e $"($REPORT_COLOR.yellowBold)($repo): sync skipped: ($reason)($REPORT_COLOR.reset)"
+            }
+            { ok: true, printed: false, skipped: true }
+        }
+        def syncOneRepo [repo: string, gitDir: string, selected: string, --all, --quiet] {
+            let operation = (repoOperation $repo $gitDir --index)
+            if $operation != null { return (syncSkip $repo $operation --quiet=$quiet) }
+            if $quiet and (fetchedWithin $gitDir 90sec) and not (repoHasPendingRefs $repo) { return { ok: true, printed: false, skipped: false } }
+            if $quiet and (with-env { GIT_OPTIONAL_LOCKS: "0" } { gitOut $repo status --porcelain } | is-not-empty) {
+                return (syncSkip $repo "uncommitted changes" --quiet)
+            }
+            if (foreignHmDirs [ $repo ] | is-not-empty) { return (syncSkip $repo "foreign hm directory; fix ownership before syncing" --quiet=$quiet) }
+            let current = (repoBranch $repo)
+            let branches = if ($selected | is-not-empty) {
+                if $selected == $current or $selected in (repoBranches $repo) { [ $selected ] } else { [] }
+            } else if $all or $quiet { repoBranches $repo } else { [ $current ] }
+            let batch = (runRepoBranches $repo $branches { |repo, branch|
+                if $branch == $current {
+                    syncCurrentBranch $repo $branch --quiet=$quiet
+                } else if $quiet {
+                    repoSyncBranch $repo $branch
+                } else {
+                    repoSyncBranch $repo $branch --on-rewrite { |a, c| confirmRewrite $repo $branch $a $c } --on-local-rewrite { |a, c| confirmLocalRewrite $repo $branch $a $c }
+                }
+            } --quiet=$quiet)
+            let printed = (printRepoResults $repo $batch.results --quiet=$quiet)
+            repairRepoPerms [ $repo ]
+            { ok: $batch.ok, printed: $printed, skipped: false }
         }
         # the checked-out branch: rebase the worktree (autostash), then push; --quiet never accepts rewrites
         def syncCurrentBranch [repo: string, branch: string, --quiet] {
@@ -91,10 +90,13 @@
             if $sync.state? == "catastrophe" { return $sync }
             if not $sync.online { return ($sync | upsert branch $branch) }
             let files = (worktreeFiles $repo)
-            let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")
-            let local = (gitOut $repo rev-parse HEAD)
-            let commits = (commitsToPush $repo $remote $local)
-            let pushed = if $quiet { repoPush $repo --report } else { repoPush $repo --report --on-rewrite { |a, c| confirmLocalRewrite $repo $branch $a $c } }
+            let tips = (currentTips $repo $branch)
+            let commits = (commitsToPush $repo $tips.remote $tips.local)
+            let pushed = if $quiet {
+                repoPush $repo --report --tips $tips --expected-branch $branch
+            } else {
+                repoPush $repo --report --tips $tips --expected-branch $branch --on-rewrite { |a, c| confirmLocalRewrite $repo $branch $a $c }
+            }
             if $pushed.state == "catastrophe" { ($pushed | upsert localFiles $files) | upsert remoteDiff $sync.diff? } else { branchReport $sync $pushed $branch $files $commits }
         }
 ''

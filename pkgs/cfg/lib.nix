@@ -101,10 +101,9 @@
                 return true
             }
             let branch = (repoBranch $repo)
-            let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")
-            let local = (gitOut $repo rev-parse HEAD)
-            let commits = (commitsToPush $repo $remote $local)
-            let pushed = (repoPush $repo --report)
+            let tips = (currentTips $repo $branch)
+            let commits = (commitsToPush $repo $tips.remote $tips.local)
+            let pushed = (repoPush $repo --report --tips $tips --expected-branch $branch)
             if $pushed.state == "catastrophe" {
                 let result = (($pushed | upsert localFiles $changes.files) | upsert remoteDiff $remoteDiff)
                 if (branchHasReport $result) { printRepoHeading $repo }

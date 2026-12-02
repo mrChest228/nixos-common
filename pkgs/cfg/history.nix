@@ -22,6 +22,7 @@
             $hashes | each { |hash| $records | where hash == $hash | first }
         }
         def commitsToPush [repo: string, remote: string, local: string] {
+            if $remote == $local { return [] }
             if $remote == "" {
                 historyCommits $repo (gitSafe $repo rev-list --reverse --first-parent $local | complete | get stdout | lines)
             } else {
@@ -33,6 +34,7 @@
         }
         # checks first-parent trees, allowing message-only renames but no deleted or changed commits
         def historyDiff [repo: string, accepted: string, candidate: string] {
+            if $accepted == $candidate { return (historyResult $repo true [] [] []) }
             if (gitSafe $repo merge-base --is-ancestor $accepted $candidate | complete | get exit_code) == 0 {
                 let added = (commitRecords (historyRange $repo $"($accepted)..($candidate)"))
                 return (historyResult $repo true [] $added ($added | each { |commit| { kind: "added", commit: $commit } }))

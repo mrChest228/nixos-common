@@ -97,6 +97,14 @@
               "No route to host" "Connection timed out" "Connection refused" ]
             | any { |pat| $stderr | str contains $pat }
         }
+        def currentTips [repo: string, branch: string] {
+            let result = (gitSafe $repo rev-parse --revs-only HEAD $"refs/remotes/origin/($branch)" | complete)
+            let refs = ($result.stdout | lines)
+            if $result.exit_code != 0 or ($refs | is-empty) {
+                error make { msg: $"($repo): cannot resolve HEAD\n($result.stderr)" }
+            }
+            { local: $refs.0, remote: ($refs | get -o 1 | default "") }
+        }
         def applyRepoSync [repo: string, gitDir: string, branch: string, accepted: any, candidate: string, diff: any, --rewritten] {
             let local = (gitOut $repo rev-parse HEAD)
             gitSafe $repo update-ref $"refs/remotes/origin/($branch)" $candidate
@@ -126,15 +134,15 @@
             { online: true, state: (if $rewritten { "rewritten" } else { "updated" }), branch: $branch, diff: $diff, candidate: $candidate }
         }
         # true when the repo fetched less than `span` ago (FETCH_HEAD mtime); rate limit for commit and the service
-        def fetchedWithin [repo: string, span: duration] {
-            let fetchHead = [(gitDirectory $repo) "FETCH_HEAD"] | path join
+        def fetchedWithin [gitDir: string, span: duration] {
+            let fetchHead = [$gitDir "FETCH_HEAD"] | path join
             ($fetchHead | path exists) and (((date now) - (ls -D $fetchHead | get 0 | get modified)) < $span)
         }
         # Fetch the candidate and return rewrites for the caller to handle.
         def repoSync [repo: string, --pause] {
             let gitDir = (checkRepoState $repo)
             let branch = (repoBranch $repo)
-            if $pause and (fetchedWithin $repo 3min) { return { online: true } }
+            if $pause and (fetchedWithin $gitDir 3min) { return { online: true } }
             # --refmap keeps the fetched candidate separate from configured origin refspecs.
             let fetch = (fetchCandidate $repo $branch)
             if not $fetch.online { return $fetch }
@@ -156,10 +164,12 @@
             applyRepoSync $repo $gitDir $branch $accepted $candidate $diff
         }
         # Push with a lease; sync and retry once after a rejection.
-        def repoPush [repo: string, --no-retry, --report, --on-rewrite: closure] {
+        def repoPush [repo: string, --no-retry, --report, --on-rewrite: closure, --tips: record, --expected-branch: string] {
             let branch = (repoBranch $repo)
-            let local = (gitOut $repo rev-parse HEAD)
-            let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")  # remote tip (empty for a branch origin lacks); local == remote means nothing to push
+            if $expected_branch != null and $branch != $expected_branch { error make { msg: $"($repo): checked-out branch changed during sync" } }
+            let refs = if $tips == null { currentTips $repo $branch } else { $tips }
+            let local = $refs.local
+            let remote = $refs.remote
             if $local == $remote { return (if $report { (branchResult $branch true "up-to-date") } else { true }) }
             let pushState = (pushHistoryState $repo $remote $local $on_rewrite)
             let diff = $pushState.diff
@@ -169,7 +179,7 @@
             }
             if not $report { gitSafe $repo --no-pager log -1 --oneline '--format=%C(magenta)%h%C(auto)%d %s' }
             let start = (date now)
-            mut pushed = (pushCandidate $repo $branch "HEAD" $remote)
+            mut pushed = (pushCandidate $repo $branch $local $remote)
             if $pushed.state == "offline" { return (if $report { $pushed | upsert branch $branch } else { false }) }
             if $pushed.state == "rejected" {
                 if $no_retry { pushRejected $repo $branch $remote $local $pushed.stderr }
@@ -184,15 +194,17 @@
                     if $report { return $sync }
                     error make { msg: $"($repo): history on origin was rewritten, local copy kept" }
                 }
-                let local = (gitOut $repo rev-parse HEAD)
-                let remote = (gitOut $repo rev-parse -q --verify $"origin/($branch)")
+                if (repoBranch $repo) != $branch { error make { msg: $"($repo): checked-out branch changed during sync" } }
+                let refs = (currentTips $repo $branch)
+                let local = $refs.local
+                let remote = $refs.remote
                 let pushState = (pushHistoryState $repo $remote $local $on_rewrite)
                 let diff = $pushState.diff
                 if $pushState.catastrophe {
                     if $report { return (catastropheResult "local" $branch $diff $remote $local (worktreeFiles $repo)) }
                     error make { msg: $"($repo): ($branch): local branch changed or dropped commits that are on origin, not pushed" }
                 }
-                $pushed = (pushCandidate $repo $branch "HEAD" $remote)
+                $pushed = (pushCandidate $repo $branch $local $remote)
                 if $pushed.state == "offline" { return (if $report { $pushed | upsert branch $branch } else { false }) }
                 if $pushed.state == "rejected" { pushRejected $repo $branch $remote $local $pushed.stderr }
             }

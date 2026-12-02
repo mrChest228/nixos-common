@@ -97,8 +97,7 @@
             if $result.exit_code == 0 { $result.stdout } else { "" }
         }
         def commitFlakeInputs [repo: string, hash: string] {
-            let parent = (gitSafe $repo rev-parse -q --verify $"($hash)^" | complete)
-            let beforeText = if $parent.exit_code == 0 { lockText $repo ($parent.stdout | str trim) } else { "" }
+            let beforeText = (lockText $repo $"($hash)^")
             let afterText = (lockText $repo $hash)
             let before = (flakeLockInputs $beforeText)
             let after = (flakeLockInputs $afterText)

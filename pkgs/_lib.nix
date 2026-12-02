@@ -187,9 +187,15 @@
         # all git calls go through this: hooks and fsmonitor are disabled so the repos' own hooks/watchers can't run, and the deploy key is used for SSH remotes.
         # Manual Git uses its own locks. Sync checks for manual work first; other commands wait up to 15 s for index.lock.
         def gitDirectory [repo: string] {
+            let cached = (try { if $env._CFG_GIT_CONTEXT?.repo? == $repo { $env._CFG_GIT_CONTEXT.dir } } catch { null })
+            if $cached != null { return $cached }
             let result = (^${bin.git} -C $repo rev-parse --absolute-git-dir | complete)
             if $result.exit_code != 0 { error make { msg: $"($repo): cannot resolve Git directory\n($result.stderr)" } }
             $result.stdout | str trim
+        }
+        def withRepoGitDirectory [repo: string, action: closure] {
+            let dir = (gitDirectory $repo)
+            with-env { _CFG_GIT_CONTEXT: { repo: $repo, dir: $dir } } { do $action $dir }
         }
         def --wrapped gitSafe [repo: string, ...args: string] {
             let indexLock = ([(gitDirectory $repo) "index.lock"] | path join)
