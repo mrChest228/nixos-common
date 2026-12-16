@@ -97,10 +97,20 @@
             }
             printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
         }
+        # who signed the commit according to common/allowed_signers: a host name, "unsigned", "unknown key"
+        # (signed by a key the file does not list), or "" while the file lists no keys
+        def commitSigner [repo: string, hash: string] {
+            if not (signersKnown) { return "" }
+            let fields = (gitSafe $repo log -1 '--format=%G?%x1f%GS' $hash | complete | get stdout | str trim | split row "\u{1f}")
+            if $fields.0 == "G" { $fields.1 } else if $fields.0 == "N" { "unsigned" } else { "unknown key" }
+        }
         def printHistoryCommit [repo: string, letter: string, commit: record, --mtime, --patch] {
             let mark = (changeMark $letter)
             let hash = ($commit.hash | str substring 0..7)
-            print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($hash)($REPORT_COLOR.reset) ($mark.color)($commit.subject)($REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
+            # a signature says which host key made the commit, not which person sat at that host
+            let who = (commitSigner $repo $commit.hash)
+            let signer = if $who == "" { "" } else if $who in [ "unsigned" "unknown key" ] { $"  ($REPORT_COLOR.redBold)($who | str uppercase)($REPORT_COLOR.reset)" } else { $"  ($REPORT_COLOR.darkGray)signed ($who)($REPORT_COLOR.reset)" }
+            print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($hash)($REPORT_COLOR.reset) ($mark.color)($commit.subject)($REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)($signer)"
             printCommitDetails $repo $commit.hash --mtime=$mtime --patch=$patch
         }
         # renamed (R) or only rehashed (no mark, yellow) commit; the tree is unchanged, so only the lock changes are listed

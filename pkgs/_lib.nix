@@ -34,6 +34,9 @@
     # this host's key for the config repositories: its public half is a deploy key of every repository the host may
     # use, and the signer of the commits made here
     hostKey = "/root/.ssh/nixos-config";
+    # public keys of the hosts whose commits are expected, one "name ssh-ed25519 AAAA..." per line (git's
+    # allowed signers format). Public keys only verify, they open nothing, so the file lives in the repository
+    signers = "${vars.configPath}/common/allowed_signers";
     # PATH for root scripts. sudo keeps the caller's PATH on NixOS, so the impl replaces it: a fake nix/git
     # earlier in the user's PATH would otherwise run as root. Everything the scripts run themselves is
     # called by full path; PATH only serves programs those start by name:
@@ -228,8 +231,12 @@
                 -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false
                 -c "core.sshCommand=${bin.ssh} -i ${hostKey} -o IdentitiesOnly=yes"
                 -c gpg.format=ssh -c "gpg.ssh.program=${bin."ssh-keygen"}" -c "user.signingKey=${hostKey}" -c commit.gpgSign=true
+                -c "gpg.ssh.allowedSignersFile=${signers}"
             ] ++ $args
             if $input == null { ^${bin.git} ...$gitArgs } else { $input | ^${bin.git} ...$gitArgs }
+        }
+        def signersKnown [] {
+            ("${signers}" | path exists) and (open --raw "${signers}" | lines | any { |line| ($line | str trim) != "" and not ($line | str trim | str starts-with "#") })
         }
         def requireHostKey [] {
             if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it; create it with ssh-keygen -t ed25519 -f ${hostKey} -N \"\" -C nixos-config@${vars.host}" } }
