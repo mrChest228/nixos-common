@@ -72,7 +72,10 @@
         };
         services.nh-clean = {
             path = [ config.nix.package ];
+            # one lock with nix-verify (sys/nix-verify.nix): whichever starts second waits for the first
             script = ''
+                exec 9> /run/lock/nix-maintenance.lock
+                ${pkgs.util-linux}/bin/flock 9
                 ${pkgs.gen}/bin/gen clean
                 ${pkgs.nh}/bin/nh clean all --keep ${toString config.nh.keep} --keep-since 3d --optimise
             '';
