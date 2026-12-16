@@ -163,7 +163,11 @@
         }
         # the checked-out branch: rebase the worktree (autostash), then push; --quiet never accepts rewrites
         def syncCurrentBranch [repo: string, branch: string, --quiet] {
-            let fetched = (repoSync $repo)
+            let fetched = (try { repoSync $repo } catch { |e|
+                let conflict = (conflictOf ($e.msg? | default ""))
+                if $conflict == null { error make { msg: ($e.msg? | default $"($e)") } }
+                return { online: true, state: "conflict", branch: $branch, conflict: $conflict }
+            })
             let sync = if $fetched.state? == "catastrophe" and not $quiet and (confirmRewrite $repo $branch $fetched.accepted $fetched.candidate) {
                 applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten
             } else {

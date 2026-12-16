@@ -58,6 +58,7 @@
                     }
                     break
                 } else if $result.state in [ "catastrophe" "conflict" ] {
+                    if $quiet and $result.state == "conflict" { reportProblem $"($repo)/($branch)" $"conflict in ($result.conflict.files | get path | str join ', ')" --quiet }
                     $ok = false
                 } else {
                     clearCatastropheMarker $repo $branch
@@ -136,20 +137,23 @@
             let stashCount = (gitSafe $repo stash list | complete | get stdout | lines | length)  # baseline for the autostash check below
             # Replay only commits after accepted history; removed commits stay removed.
             let rebase = if $rename != null {
-                gitSafe $repo -c stash.index=true rebase --autostash --quiet --onto $rename.onto $rename.upstream | complete
+                gitSafe $repo -c stash.index=true -c merge.conflictStyle=diff3 rebase --autostash --quiet --onto $rename.onto $rename.upstream | complete
             } else if $accepted != null {
-                gitSafe $repo -c stash.index=true rebase --autostash --quiet --onto $candidate $accepted | complete
+                gitSafe $repo -c stash.index=true -c merge.conflictStyle=diff3 rebase --autostash --quiet --onto $candidate $accepted | complete
             } else {
-                gitSafe $repo -c stash.index=true rebase --autostash --quiet $candidate | complete
+                gitSafe $repo -c stash.index=true -c merge.conflictStyle=diff3 rebase --autostash --quiet $candidate | complete
             }
             if $rebase.exit_code != 0 {
                 let stopped = (gitOut $repo rev-parse -q --verify REBASE_HEAD)
-                let unmerged = (gitOut $repo diff --name-only --diff-filter=U)
+                let unmerged = (gitOut $repo -c core.quotePath=false diff --name-only --diff-filter=U)
+                # read the conflicting versions out of the worktree before the abort removes them
+                let files = ($unmerged | lines | each { |path| { path: $path, blocks: (try { conflictBlocks (open --raw ([$repo $path] | path join) | decode utf-8) } catch { [] }) } })
                 let patch = (gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --cc --diff-filter=U -- | complete | diagnosticOutput $in)
                 let abort = if ([$gitDir "rebase-merge"] | path join | path exists) or ([$gitDir "rebase-apply"] | path join | path exists) {
                     let result = (gitSafe $repo rebase --abort | complete)
                     if $result.exit_code == 0 { "Rebase aborted; local branch retained" } else { $"Rebase abort failed; inspect manually: ($result.stderr)" }
                 } else { "No rebase to abort" }
+                if ($files | is-not-empty) and ($abort | str starts-with "Rebase aborted") { conflictError $repo { files: $files, remote: $candidate, local: (if $stopped == "" { $local } else { $stopped }) } }
                 let evidence = (revisionEvidence $repo $candidate $local)
                 error make { msg: $"($repo): rebase failed\n($abort); REBASE_HEAD=($stopped)\n($rebase.stdout)($rebase.stderr)\nUnmerged paths:\n($unmerged)\nConflict patch before abort:\n($patch)\n($evidence)" }
             }
@@ -168,7 +172,8 @@
         def repoSync [repo: string, --pause] {
             let gitDir = (checkRepoState $repo)
             let branch = (repoBranch $repo)
-            if $pause and (fetchedWithin $gitDir 3min) { return { online: true } }
+            # fetched a moment ago and nothing of origin's is missing here (after a conflict something is): no new sync
+            if $pause and (fetchedWithin $gitDir 3min) and (gitSafe $repo merge-base --is-ancestor $"origin/($branch)" HEAD | complete | get exit_code) == 0 { return { online: true } }
             # --refmap keeps the fetched candidate separate from configured origin refspecs.
             let fetch = (fetchCandidate $repo $branch)
             if not $fetch.online { return $fetch }
@@ -299,14 +304,13 @@
                 gitSafe $repo replay --onto $onto $"($upstream)..refs/heads/($branch)" --ref-action=print | complete
             }
             if $replay.exit_code != 0 {
-                let merge = (gitSafe $repo merge-tree --write-tree --name-only --no-messages -z $candidate $local | complete)
+                # the branch is not checked out: the conflicts are read from a merge of the two tips made in memory
+                let merge = (gitSafe $repo -c merge.conflictStyle=diff3 merge-tree --write-tree --name-only --no-messages -z $candidate $local | complete)
                 let entries = ($merge.stdout | split row (char nul) | where { |entry| $entry != "" })
                 let conflicts = if $merge.exit_code == 1 { $entries | skip 1 | uniq } else { [] }
-                let patch = if ($conflicts | is-not-empty) {
-                    gitSafe $repo --literal-pathspecs --no-pager diff --no-color --no-ext-diff --no-textconv $candidate $entries.0 -- ...$conflicts | complete | diagnosticOutput $in
-                } else { "No conflict hunks available from endpoint merge." }
-                let evidence = $"($replay.stdout)($replay.stderr)\nEndpoint merge diagnostic, not the per-commit replay:\n($patch)\n(revisionEvidence $repo $candidate $local)"
-                return { online: true, state: "conflict", branch: $branch, conflictFiles: $conflicts, evidence: $evidence }
+                if ($conflicts | is-empty) { error make { msg: $"($repo): replay failed\n($replay.stdout)($replay.stderr)\n(revisionEvidence $repo $candidate $local)" } }
+                let files = ($conflicts | each { |path| { path: $path, blocks: (conflictBlocks (gitSafe $repo cat-file blob $"($entries.0):($path)" | complete | get stdout)) } })
+                return { online: true, state: "conflict", branch: $branch, conflict: { files: $files, remote: $candidate, local: $local } }
             }
             # git replay never signs: its commits are recreated one by one with the host signature before the ref moves
             let updates = ($replay.stdout | lines | where { |line| $line != "" } | each { |line|

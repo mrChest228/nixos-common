@@ -31,13 +31,22 @@
             if $result.exit_code != 0 { error make { msg: $"($repo): commit-tree failed\n($result.stderr)" } }
             $result.stdout | str trim
         }
-        # hash -> "unsigned" or "unknown key" for the commits without a good signature of a known host;
-        # empty while this host has no key to build that list from
-        def commitSignatureFaults [repo: string, hashes: list<string>] {
+        # hash -> { level, note } for the commits whose signature does not match the "HOST: " their message starts
+        # with; a commit signed by the host it names is not listed. Empty while this host has no key.
+        #   warn:   signed by a known host under another name; or unsigned / signed by an unlisted key and not
+        #           claiming a known host (an edit from GitHub, a phone, a machine without cfg)
+        #   forged: unsigned or signed by an unlisted key, yet named after a known host
+        def commitSignatures [repo: string, hashes: list<string>] {
             if ($hashes | is-empty) or not (signersKnown) { return {} }
-            gitSafe $repo log --no-walk=unsorted '--format=%H %G?' ...$hashes | complete | get stdout | lines | reduce --fold {} { |line, faults|
-                let fields = ($line | split row " ")
-                if $fields.1 == "G" { $faults } else { $faults | upsert $fields.0 (if $fields.1 == "N" { "unsigned" } else { "unknown key" }) }
+            let hosts = (knownHosts)
+            gitSafe $repo log --no-walk=unsorted '--format=%H%x1f%G?%x1f%GS%x1f%s' ...$hashes | complete | get stdout | lines | reduce --fold {} { |line, faults|
+                let fields = ($line | split row "\u{1f}")
+                let named = ($fields.3 | parse --regex '^(?<host>[^:\s]+): ' | get -o 0.host | default "")
+                if $fields.1 == "G" {
+                    if $named == $fields.2 { $faults } else { $faults | upsert $fields.0 { level: "warn", note: $"signed by ($fields.2)" } }
+                } else {
+                    $faults | upsert $fields.0 { level: (if $named in $hosts { "forged" } else { "warn" }), note: (if $fields.1 == "N" { "unsigned" } else { "unknown key" }) }
+                }
             }
         }
         def historyCommits [repo: string, hashes: list<string>] {
@@ -62,7 +71,7 @@
             }
         }
         # checks first-parent trees, allowing message-only renames but no deleted or changed commits
-        # --incoming: the candidate came from origin, its new commits must carry a known host's signature
+        # --incoming: the candidate came from origin, a commit there named after a known host must be signed by one
         def historyDiff [repo: string, accepted: string, candidate: string, --incoming] {
             if $accepted == $candidate { return (historyResult $repo true [] [] []) }
             if (gitSafe $repo merge-base --is-ancestor $accepted $candidate | complete | get exit_code) == 0 {
@@ -113,7 +122,7 @@
             if $kept and (lockTampered $repo $added) { return { kept: false, reason: "narHash", deleted: [], added: $added, events: [] } }
             # renamed and rehashed commits are new objects too
             let arrived = ($added | get hash) ++ ($events | where kind != "added" | get newHash)
-            if $kept and $incoming and (commitSignatureFaults $repo $arrived | is-not-empty) { return { kept: false, reason: "signature", deleted: [], added: $added, events: [] } }
+            if $kept and $incoming and (commitSignatures $repo $arrived | values | any { |fault| $fault.level == "forged" }) { return { kept: false, reason: "signature", deleted: [], added: $added, events: [] } }
             { kept: $kept, reason: (if $kept { "" } else { "history" }), deleted: $deleted, added: $added, events: $events }
         }
         # Confirm before accepting a rewritten history.

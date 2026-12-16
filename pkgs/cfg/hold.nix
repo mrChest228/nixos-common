@@ -20,7 +20,14 @@
                 checkRepoState $repo | ignore
                 return { online: false }
             }
-            repoSync $repo --pause=$pause
+            try { repoSync $repo --pause=$pause } catch { |e|
+                let conflict = (conflictOf ($e.msg? | default ""))
+                if $conflict == null { error make { msg: ($e.msg? | default $"($e)") } }
+                printRepoHeading $repo
+                printBranchHeading (repoBranch $repo)
+                printConflict $repo $conflict
+                exit 1
+            }
         }
         def holdTargets [target: string] {
             if $target == "all" { return (configRepos | where { |r| ($r | path join ".git" | path exists) }) }

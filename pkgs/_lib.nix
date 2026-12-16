@@ -269,7 +269,19 @@
             true
         }
         def requireHostKey [] {
-            if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it; create it with ssh-keygen -t ecdsa -b 384 -f ${hostKey} -N \"\" -C nixos-config@${vars.host}" } }
+            if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it" } }
+        }
+        # the host names whose keys are in ${signers}; call after signersKnown
+        def knownHosts [] {
+            open --raw "${signers}" | lines | each { |line| $line | split row " " | first }
+        }
+        # Git run by hand in the repository signs with the host key as well (commit, rebase, merge): otherwise a
+        # conflict resolved by hand would leave unsigned commits carrying this host's name
+        def signByHand [repo: string] {
+            let wanted = { "gpg.format": "ssh", "user.signingKey": "${hostKey}", "commit.gpgSign": "true", "gpg.ssh.allowedSignersFile": "${signers}" }
+            let have = (^${bin.git} -C $repo config --local --get-regexp '^(gpg\.format|user\.signingkey|commit\.gpgsign|gpg\.ssh\.allowedsignersfile)$' | complete | get stdout | lines | each { |line| $line | split row " " | get -o 1 })
+            if $have == ($wanted | values) { return }
+            for key in ($wanted | columns) { ^${bin.git} -C $repo config --local $key ($wanted | get $key) }
         }
         # Notices of the timer-run sync: the journal plus a desktop notification, rate-limited. The state survives
         # reboots: one file per subject with the text, when it was first seen and when it was last reported.

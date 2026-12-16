@@ -19,6 +19,7 @@
             let prunes = ($foreign | append ($repos | each { |repo| $"($repo)/.git/cfg.lock" }) | each { |d| [ "-path" $d "-prune" "-o" ] } | flatten)
             for repo in $repos {
                 if not ($repo | path exists) { continue }  # first boot: repos may not exist yet
+                signByHand $repo
                 let hm = $"($repo)/hm"
                 if ($hm | path exists) {
                     ^${bin.find} $repo -path $hm -prune -o ! -user root -exec ${bin.chown} -h root '{}' +
