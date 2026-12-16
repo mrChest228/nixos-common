@@ -83,6 +83,7 @@
             let staged = (gitSafe $repo diff --cached --name-only | complete | get stdout)
             let committed = not ($staged | is-empty)
             if $committed {
+                requireHostKey
                 if $preview and (is-terminal --stdout) {
                     let diff = (gitSafe $repo --no-pager diff --cached --no-color --no-ext-diff --no-textconv --stat --patch -- | complete)
                     if $diff.exit_code != 0 { error make { msg: $"($repo): could not preview staged changes\n($diff.stderr)" } }

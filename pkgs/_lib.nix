@@ -18,6 +18,7 @@
         setfacl = "${pkgs.acl}/bin/setfacl";
         git = "${pkgs.git}/bin/git";
         ssh = "${pkgs.openssh}/bin/ssh";
+        "ssh-keygen" = "${pkgs.openssh}/bin/ssh-keygen";
         nh = "${pkgs.nh}/bin/nh";
         gen = "${pkgs.gen}/bin/gen";
         cfg = "${pkgs.cfg}/bin/cfg";
@@ -30,6 +31,9 @@
         "switch-to-configuration" = "/run/current-system/bin/switch-to-configuration";
         sudo = "/run/wrappers/bin/sudo";
     };
+    # this host's key for the config repositories: its public half is a deploy key of every repository the host may
+    # use, and the signer of the commits made here
+    hostKey = "/root/.ssh/nixos-config";
     # PATH for root scripts. sudo keeps the caller's PATH on NixOS, so the impl replaces it: a fake nix/git
     # earlier in the user's PATH would otherwise run as root. Everything the scripts run themselves is
     # called by full path; PATH only serves programs those start by name:
@@ -220,8 +224,17 @@
                 $tries += 1
             }
             if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) was not released in 9 s; check for an active Git process before removing a stale lock" } }
-            let gitArgs = [ -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c "core.sshCommand=${bin.ssh} -i /root/.ssh/nixos-config -o IdentitiesOnly=yes" ] ++ $args
+            # the host key ${hostKey} both reaches origin and signs every commit made here (commit, amend, rebase);
+            # commit-tree ignores commit.gpgSign and is given -S where it is called
+            let gitArgs = [
+                -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false
+                -c "core.sshCommand=${bin.ssh} -i ${hostKey} -o IdentitiesOnly=yes"
+                -c gpg.format=ssh -c "gpg.ssh.program=${bin."ssh-keygen"}" -c "user.signingKey=${hostKey}" -c commit.gpgSign=true
+            ] ++ $args
             if $input == null { ^${bin.git} ...$gitArgs } else { $input | ^${bin.git} ...$gitArgs }
+        }
+        def requireHostKey [] {
+            if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it; create it with ssh-keygen -t ed25519 -f ${hostKey} -N \"\" -C nixos-config@${vars.host}" } }
         }
         # Notices of the timer-run sync: the journal plus a desktop notification, rate-limited. The state survives
         # reboots: one file per subject with the text, when it was first seen and when it was last reported.

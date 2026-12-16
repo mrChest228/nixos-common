@@ -116,7 +116,7 @@
                 if $commit.parents != $previous {
                     error make { msg: $"($repo): origin is not a linear continuation of ($accepted); local rename retained, resolve manually" }
                 }
-                $onto = (historyCommit $repo $commit.hash $onto --require-unsigned)
+                $onto = (historyCommit $repo $commit.hash $onto)
                 $previous = $commit.hash
             }
             if $previous != $candidate {
@@ -308,7 +308,16 @@
                 let evidence = $"($replay.stdout)($replay.stderr)\nEndpoint merge diagnostic, not the per-commit replay:\n($patch)\n(revisionEvidence $repo $candidate $local)"
                 return { online: true, state: "conflict", branch: $branch, conflictFiles: $conflicts, evidence: $evidence }
             }
-            if not ($replay.stdout | str trim | is-empty) { $replay.stdout | gitSafe $repo update-ref --stdin }
+            # git replay never signs: its commits are recreated one by one with the host signature before the ref moves
+            let updates = ($replay.stdout | lines | where { |line| $line != "" } | each { |line|
+                let fields = ($line | split row " ")
+                mut tip = $onto
+                for commit in (gitSafe $repo rev-list --reverse $"($onto)..($fields.2)" | complete | get stdout | lines) {
+                    $tip = (historyCommit $repo $commit $tip)
+                }
+                $"update ($fields.1) ($tip) ($fields.3)"
+            })
+            if ($updates | is-not-empty) { ($updates | str join (char nl)) + (char nl) | gitSafe $repo update-ref --stdin }
             updateRemoteBranchRef $repo $branch $candidate
             let replayed = (gitOut $repo rev-parse $"refs/heads/($branch)")
             if $replayed != $candidate {
