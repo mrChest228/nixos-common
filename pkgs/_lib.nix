@@ -104,19 +104,17 @@
                 let rc = (acquire $mode $label ($repos | first) ...($repos | skip 1) ...[ "--" $impl ] ...$flags)
                 exit (if $rc == $BUSY { 1 } else { $rc })
             }
-            mut failed = false
-            mut reported = false
-            for repo in $repos {
-                match (acquire $mode $label $repo ...[ "--" $impl sync --host ($repo | path basename) --no-lock --batch ] ...$flags) {
-                    0 | 77 => { $reported = true }
-                    76 => { }
-                    75 => {
-                        $reported = true
-                        if $mode != "sync-quiet" { $failed = true }
-                    }
-                    _ => { $failed = true }
-                }
+            # common first: the hosts' locks point at it. The service then takes the rest at once, so one slow
+            # or busy repository holds nobody back; a manual sync stays in order, it may ask questions
+            let runOne = { |repo| acquire $mode $label $repo ...[ "--" $impl sync --host ($repo | path basename) --no-lock --batch ] ...$flags }
+            let codes = if $mode == "sync-quiet" {
+                [ (do $runOne ($repos | first)) ] ++ ($repos | skip 1 | par-each --keep-order $runOne)
+            } else {
+                $repos | each $runOne
             }
+            # 0 or 77: something was reported; 76: nothing to say; BUSY: skipped, an error only for a manual sync
+            let reported = ($codes | any { |rc| $rc in [ 0 77 $BUSY ] })
+            let failed = ($codes | any { |rc| not ($rc in [ 0 76 77 $BUSY ]) or ($rc == $BUSY and $mode != "sync-quiet") })
             if $mode == "sync" and not $failed and not $reported {
                 print $"(ansi dark_gray)everything up to date(ansi reset)"
             }
