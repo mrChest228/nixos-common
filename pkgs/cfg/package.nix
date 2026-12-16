@@ -8,14 +8,18 @@
 #     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order
 #   cfg sync [--host (-h) <host|cur|com>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm a rewritten history
 #   cfg perms — repair config repository permissions
-#   cfg hold [repo|path|all|com|cur] — list holds or pause cfg fetch/push; local commits and renames still work
-#   cfg unhold <repo|path|all|com|cur> — resume cfg fetch/push for the target
+#   cfg hold [.|path|repo|all|com|cur] [--host (-h) <repo>] — pause cfg fetch/push; local commits and renames still work.
+#     No target: the repository of the current directory. A hold is not the command lock: --no-lock does not bypass it
+#   cfg hold list (or status) — which repositories are held, by whom and since when
+#   cfg unhold [.|path|repo|all|com|cur] [--host (-h) <repo>] — resume cfg fetch/push
 # Examples:
 #   cfg commit "niri: blur"
 #   cfg rename "niri: blur"
 #   cfg rename "niri: blur" -1   # rename the commit before the last one
 #   cfg rename -1 "niri: blur"   # the same
 #   cfg sync --host cur
+#   cfg hold                   # hold the repository I am in
+#   cfg hold --host list       # a repository that is really named "list"
 #   cfg sync --branch server   # that branch in every repo that has it, no checkout
 { lib, pkgs, vars, com, cur }:
 let
@@ -23,7 +27,7 @@ let
     subcommands = lib.concatStringsSep "\n" [
         (import ./commit.nix { inherit vars; })
         (import ./rename.nix { inherit vars; })
-        (import ./sync.nix { inherit vars; })
+        (import ./sync.nix { inherit vars; inherit (scripts) bin; })
         (import ./hold.nix { inherit (scripts) bin; })
         (import ./perms.nix { inherit lib vars; inherit (scripts) bin; })
     ];
