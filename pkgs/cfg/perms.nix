@@ -15,7 +15,8 @@
             let firstUser = "${builtins.head vars.users}"
             let users = ${lib.toNu vars.users}
             let foreign = (foreignHmDirs $repos)
-            let prunes = ($foreign | each { |d| [ "-path" $d "-prune" "-o" ] } | flatten)
+            # never touched: foreign dirs, and cfg.lock, which stays 0600 (see lockRunner in _lib.nix)
+            let prunes = ($foreign | append ($repos | each { |repo| $"($repo)/.git/cfg.lock" }) | each { |d| [ "-path" $d "-prune" "-o" ] } | flatten)
             for repo in $repos {
                 if not ($repo | path exists) { continue }  # first boot: repos may not exist yet
                 let hm = $"($repo)/hm"

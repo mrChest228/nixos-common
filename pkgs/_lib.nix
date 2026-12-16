@@ -8,6 +8,7 @@
         readlink = "${pkgs.coreutils}/bin/readlink";
         id = "${pkgs.coreutils}/bin/id";
         env = "${pkgs.coreutils}/bin/env";
+        install = "${pkgs.coreutils}/bin/install";
         find = "${pkgs.findutils}/bin/find";
         flock = "${pkgs.util-linux}/bin/flock";
         logger = "${pkgs.util-linux}/bin/logger";
@@ -34,28 +35,45 @@
     # called by full path; PATH only serves programs those start by name:
     #   /run/current-system/sw/bin  nh runs nix and nixos-rebuild by name; nix/HM activation may call systemctl
     childPath = [ "/run/current-system/sw/bin" ];
+    # One lock per repository: <git dir>/cfg.lock, next to Git's own index.lock but a different file. Git creates
+    # index.lock for the moment it rewrites the index and removes it; cfg.lock stays, what counts is the flock on
+    # it, held while a cfg command works on the repository. Mode 0600: a flock needs only an open descriptor, so
+    # a readable lock file would let any user block cfg. The file says who holds the lock.
+    # Usage: <mode> <label> <impl> <repo path>... -- <args>; mode wait runs `impl args` once under all the locks,
+    # sync/sync-quiet run `impl sync --host <repo>` per repository, each under its own lock
     lockRunner = pkgs.writeScript "nixos-config-lock" ''
         #!${pkgs.nushell}/bin/nu -n
+        const BUSY = 75  # flock's exit code here when the lock was not free in time
+        def lockFile [repo: string] {
+            let dir = (^${bin.git} -C $repo rev-parse --path-format=absolute --git-common-dir | complete)
+            if $dir.exit_code != 0 { error make { msg: $"($repo): cannot resolve Git directory\n($dir.stderr)" } }
+            let file = ([($dir.stdout | str trim) "cfg.lock"] | path join)
+            if not ($file | path exists) { ^${bin.install} -m 0600 /dev/null $file }
+            $file
+        }
+        def holder [file: string] {
+            let owner = (try { open --raw $file | str trim } catch { "" })
+            if ($owner | is-empty) { "unknown" } else { $owner }
+        }
+        # runs the rest under the repo's lock: at once when it is free, else after waiting up to 9 s
         def --wrapped acquire [mode: string, label: string, repo: string, ...args: string] {
-            let file = $"/run/nixos-config/($repo).lock"
+            let file = (lockFile $repo)
             let quiet = $mode == "sync-quiet"
-            let wait = if $quiet { "0" } else { "3" }
-            for _ in 1..(if $quiet { 1 } else { 5 }) {
+            for wait in [ "0" "9" ] {
                 let rc = (try {
-                    ^${bin.flock} --close -E 75 -w $wait $file ${pkgs.nushell}/bin/nu -n $env.CURRENT_FILE held $mode $label $file ...$args
+                    ^${bin.flock} --close -E $BUSY -w $wait $file ${pkgs.nushell}/bin/nu -n $env.CURRENT_FILE held $mode $label $file ...$args
                     0
                 } catch { |e| $e.exit_code? | default 1 })
-                if $rc != 75 { return $rc }
+                if $rc != $BUSY { return $rc }
+                if $wait == "0" and not $quiet { print -e $"(ansi dark_gray)($repo): waiting for (holder $file)(ansi reset)" }
             }
-            let owner = (try { open --raw $file | str trim } catch { "" })
-            let holder = if ($owner | is-empty) { "unavailable" } else { $owner }
-            let message = $"($repo): lock busy, skipped ($label); holder: ($holder)"
+            let message = $"($repo): lock busy for 9 s, skipped ($label); holder: (holder $file)"
             if $quiet {
                 ^${bin.logger} -t nixos-config -- $message
             } else {
                 print -e $"(ansi yellow)($message)(ansi reset)"
             }
-            75
+            $BUSY
         }
 
         def --wrapped "main held" [mode: string, label: string, file: string, ...args: string] {
@@ -69,27 +87,23 @@
             } else {
                 acquire $mode $label ($more | first) ...($args | skip 1)
             })
-            # Reserve 75 for a timeout at this flock level.
-            exit (if $rc == 75 { 1 } else { $rc })
+            # BUSY is reserved for a timeout at this flock level.
+            exit (if $rc == $BUSY { 1 } else { $rc })
         }
 
         def --wrapped main [mode: string, label: string, impl: string, ...args: string] {
             let separator = ($args | enumerate | where {|arg| $arg.item == "--" } | first | get index)
             let repos = ($args | take $separator)
             let flags = ($args | skip ($separator + 1))
-            for repo in $repos {
-                if $repo !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' { error make { msg: $"($repo): not a repo name" } }
-            }
-            ^${bin.mkdir} -p -m 0700 -- /run/nixos-config
             if ($repos | is-empty) { exec ${pkgs.nushell}/bin/nu -n $impl ...$flags }
             if $mode == "wait" {
                 let rc = (acquire $mode $label ($repos | first) ...($repos | skip 1) ...[ "--" $impl ] ...$flags)
-                exit (if $rc == 75 { 1 } else { $rc })
+                exit (if $rc == $BUSY { 1 } else { $rc })
             }
             mut failed = false
             mut reported = false
             for repo in $repos {
-                match (acquire $mode $label $repo ...[ "--" $impl sync --host $repo --no-lock --batch ] ...$flags) {
+                match (acquire $mode $label $repo ...[ "--" $impl sync --host ($repo | path basename) --no-lock --batch ] ...$flags) {
                     0 | 77 => { $reported = true }
                     76 => { }
                     75 => {
@@ -112,9 +126,11 @@
             #!${pkgs.nushell}/bin/nu -n
             $env.PATH = ${lib.toNu childPath}
             use ${com + /sys/my-std.nu} *
+            # common first, the rest by name: every command takes the locks in the same order
             def --wrapped withRepoLocks [mode: string, label: string, repos: list<string>, ...args: string] {
-                let names = ($repos | each { |repo| $repo | path basename } | uniq | sort)
-                let ordered = (if "common" in $names { [ "common" ] ++ ($names | where { |n| $n != "common" }) } else { $names })
+                let common = "${vars.configPath}/common"
+                let rest = ($repos | where { |repo| $repo != $common } | uniq | sort)
+                let ordered = (if $common in $repos { [ $common ] } else { [] }) ++ $rest
                 exec ${pkgs.nushell}/bin/nu -n ${lockRunner} $mode $label $env.CURRENT_FILE ...$ordered ...([ "--" ] ++ $args)
             }
             ${text}
@@ -183,7 +199,7 @@
             }
         }
         # all git calls go through this: hooks and fsmonitor are disabled so the repos' own hooks/watchers can't run, and the deploy key is used for SSH remotes.
-        # Manual Git uses its own locks. Sync checks for manual work first; other commands wait up to 15 s for index.lock.
+        # Manual Git uses its own locks. Sync checks for manual work first; other commands wait up to 9 s for index.lock.
         def gitDirectory [repo: string] {
             let cached = (try { if $env._CFG_GIT_CONTEXT?.repo? == $repo { $env._CFG_GIT_CONTEXT.dir } } catch { null })
             if $cached != null { return $cached }
@@ -199,11 +215,11 @@
             let input = $in
             let indexLock = ([(gitDirectory $repo) "index.lock"] | path join)
             mut tries = 0
-            while ($indexLock | path exists) and $tries < 5 {
+            while ($indexLock | path exists) and $tries < 3 {
                 sleep 3sec
                 $tries += 1
             }
-            if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) was not released in 15 s; check for an active Git process before removing a stale lock" } }
+            if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) was not released in 9 s; check for an active Git process before removing a stale lock" } }
             let gitArgs = [ -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c "core.sshCommand=${bin.ssh} -i /root/.ssh/nixos-config -o IdentitiesOnly=yes" ] ++ $args
             if $input == null { ^${bin.git} ...$gitArgs } else { $input | ^${bin.git} ...$gitArgs }
         }
