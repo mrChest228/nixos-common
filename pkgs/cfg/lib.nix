@@ -77,31 +77,32 @@
             }
             $files
         }
-        def commitRepo [repo: string, message: string, --no-add, --preview] {
+        def commitRepo [repo: string, message: string, --no-add] {
             if not $no_add { gitSafe $repo add . }
             let files = if $no_add { worktreeFiles $repo --unstaged-only } else { [] }
             let staged = (gitSafe $repo diff --cached --name-only | complete | get stdout)
             let committed = not ($staged | is-empty)
             if $committed {
                 requireHostKey
-                if $preview and (is-terminal --stdout) {
-                    let diff = (gitSafe $repo --no-pager diff --cached --no-color --no-ext-diff --no-textconv --stat --patch -- | complete)
-                    if $diff.exit_code != 0 { error make { msg: $"($repo): could not preview staged changes\n($diff.stderr)" } }
-                    printRepoHeading $repo
-                    print $"($REPORT_INDENT.section)($REPORT_COLOR.section)Staged changes:($REPORT_COLOR.reset)"
-                    for line in ($diff.stdout | lines) { printPatchLine (cleanDiagnostic $line) }
-                }
                 silent { gitSafe $repo commit -m $message }
             }
-            { files: $files, committed: $committed }
+            { files: $files, committed: $committed, hash: (if $committed { gitOut $repo rev-parse HEAD } else { "" }) }
         }
-        def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add, --preview] {
-            let changes = (commitRepo $repo $message --no-add=$no_add --preview=$preview)
+        # --patch: the report shows the changed lines of the commit made here, under its files — the same in a
+        # terminal, a tty and a pipe, and once: a later sync lists the commit without them
+        def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add, --patch] {
+            let changes = (commitRepo $repo $message --no-add=$no_add)
+            let patched = if $patch { $changes.hash } else { "" }
+            let branch = (repoBranch $repo)
             if (repoHeld $repo) {
+                if $changes.committed {
+                    printRepoHeading $repo
+                    printBranchHeading $branch
+                    printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ]) $patched
+                }
                 warnHeld $repo
                 return true
             }
-            let branch = (repoBranch $repo)
             let tips = (currentTips $repo $branch)
             let commits = (commitsToPush $repo $tips.remote $tips.local)
             let pushed = (repoPush $repo --report --tips $tips --expected-branch $branch)
@@ -113,7 +114,7 @@
             let pending = if $pushed.state == "pushed" or $pushed.state == "offline" { $commits } else { [] }
             let state = if ($remoteDiff != null) and not $remoteDiff.kept { "rewritten" } else { $pushed.state }
             let state = if $state == "offline" { "local-ahead" } else { $state }
-            let result = { state: $state, branch: $branch, diff: $remoteDiff, localFiles: $changes.files, pushed: $pending }
+            let result = { state: $state, branch: $branch, diff: $remoteDiff, localFiles: $changes.files, pushed: $pending, patched: $patched }
             if (branchHasReport $result) { printRepoHeading $repo }
             printBranchResult $repo $branch $result
         }

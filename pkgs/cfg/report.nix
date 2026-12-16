@@ -1,6 +1,6 @@
 { vars, bin }:
 ''
-        const REPORT_INDENT = { branch: "   ", section: "      ", item: "         ", detail: "            " }
+        const REPORT_INDENT = { branch: "   ", section: "      ", item: "         ", detail: "            ", patch: "               " }
         const REPORT_COLOR = { reset: (ansi --escape '0m'), repo: (ansi --escape '1;37m'), branch: (ansi --escape '34m'), section: (ansi --escape '3;36m'), red: (ansi --escape '31m'), redBold: (ansi --escape '1;31m'), green: (ansi --escape '32m'), greenBold: (ansi --escape '1;32m'), yellow: (ansi --escape '33m'), yellowBold: (ansi --escape '1;33m'), cyan: (ansi --escape '36m'), magenta: (ansi --escape '35m'), magentaBold: (ansi --escape '1;35m'), blue: (ansi --escape '34m'), white: (ansi --escape '37m'), whiteBold: (ansi --escape '1;37m'), yellowBright: (ansi --escape '93m'), darkGray: (ansi --escape '90m') }
         def unicodeOutput [] {
             let term = ($env.TERM? | default "")
@@ -53,11 +53,23 @@
                 printFileLine $REPORT_INDENT.item $file.letter $file.path $file.date --dark
             }
         }
+        # the hunks of every file of a commit, in the order of its file rows; a file's block is cut after 60 lines
+        def commitHunks [repo: string, hash: string] {
+            let patch = (gitSafe $repo --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- | complete | get stdout)
+            $patch | split row --regex '(?m)^diff --git ' | skip 1 | each { |block|
+                let lines = ($block | lines | skip 1)
+                let start = ($lines | enumerate | where { |line| ($line.item | str starts-with "@@") or ($line.item | str starts-with "Binary files") } | get -o 0.index)
+                let hunks = if $start == null { [] } else { $lines | skip $start }
+                if ($hunks | length) > 60 { $hunks | take 60 | append $"[(($hunks | length) - 60) more lines: git show ($hash | str substring 0..7)]" } else { $hunks }
+            }
+        }
         # one row per file: status from --name-status, +added/-deleted lines from --numstat (same order; "-" for binary);
-        # --mtime adds the worktree modification time (local commits only, fetched files carry the pull time)
-        def printCommitFiles [repo: string, hash: string, --mtime] {
+        # --mtime adds the worktree modification time (local commits only, fetched files carry the pull time);
+        # --patch puts the file's changed lines under its row
+        def printCommitFiles [repo: string, hash: string, --mtime, --patch] {
             let rows = (gitSafe $repo diff-tree --no-commit-id -r --name-status -M -C --root $hash | complete | get stdout | lines)
             let stats = (gitSafe $repo diff-tree --no-commit-id -r --numstat -M -C --root $hash | complete | get stdout | lines)
+            let hunks = if $patch { commitHunks $repo $hash } else { [] }
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
                 let letter = ($parts | first | str substring 0..0)
@@ -71,10 +83,11 @@
                 let date = if $mtime { (fileRecord $repo $letter $newPath).date } else { "" }
                 let date = if $date == "?" and $letter != "D" { "" } else { $date }
                 printFileLine $REPORT_INDENT.detail $letter $"($path)($counts)" $date
+                for line in ($hunks | get -o $entry.index | default []) { printPatchLine (cleanDiagnostic $line) $REPORT_INDENT.patch }
             }
         }
         # with lock changes a commit gets two blocks, "Inputs:" then "Files:", both at the file indent
-        def printCommitDetails [repo: string, hash: string, --mtime] {
+        def printCommitDetails [repo: string, hash: string, --mtime, --patch] {
             let changes = (commitFlakeInputs $repo $hash).changes
             if ($changes | is-not-empty) {
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Inputs:($REPORT_COLOR.reset)"
@@ -82,13 +95,13 @@
                 print ""
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Files:($REPORT_COLOR.reset)"
             }
-            printCommitFiles $repo $hash --mtime=$mtime
+            printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
         }
-        def printHistoryCommit [repo: string, letter: string, commit: record, --mtime] {
+        def printHistoryCommit [repo: string, letter: string, commit: record, --mtime, --patch] {
             let mark = (changeMark $letter)
             let hash = ($commit.hash | str substring 0..7)
             print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($hash)($REPORT_COLOR.reset) ($mark.color)($commit.subject)($REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
-            printCommitDetails $repo $commit.hash --mtime=$mtime
+            printCommitDetails $repo $commit.hash --mtime=$mtime --patch=$patch
         }
         # renamed (R) or only rehashed (no mark, yellow) commit; the tree is unchanged, so only the lock changes are listed
         def printRewrittenCommit [repo: string, letter: string, event: record] {
@@ -112,24 +125,26 @@
                 }
             }
         }
-        def printLocalDiff [repo: string, files: list<record>, commits: list<record>] {
+        # patched: the commit this very command made; only it is shown with its changed lines
+        def printLocalDiff [repo: string, files: list<record>, commits: list<record>, patched?: string] {
             if ($files | is-empty) and ($commits | is-empty) { return }
             printSectionHeading "local"
             printLocalFiles $files
             for commit in $commits {
-                printHistoryCommit $repo "A" $commit --mtime
+                printHistoryCommit $repo "A" $commit --mtime --patch=($commit.hash == $patched)
             }
         }
         def cleanDiagnostic [line: string] {
             $line | ansi strip | str replace --all --regex '[\x00-\x08\x0b-\x1f\x7f-\x9f]' ""
         }
-        def printPatchLine [line: string] {
-            let color = if ($line | str starts-with "diff ") { $REPORT_COLOR.whiteBold
+        def printPatchLine [line: string, indent?: string] {
+            let color = if ($line | str starts-with "diff ") or ($line | str starts-with "--- ") or ($line | str starts-with "+++ ") { $REPORT_COLOR.whiteBold
             } else if ($line | str starts-with "@@") { $REPORT_COLOR.cyan
             } else if ($line | str starts-with "+") { $REPORT_COLOR.green
             } else if ($line | str starts-with "-") { $REPORT_COLOR.red
+            } else if ($line | str starts-with "[") { $REPORT_COLOR.darkGray
             } else { $REPORT_COLOR.reset }
-            print $"($REPORT_INDENT.detail)($color)($line)($REPORT_COLOR.reset)"
+            print $"($indent | default $REPORT_INDENT.detail)($color)($line)($REPORT_COLOR.reset)"
         }
         def syncEvidence [repo: string, branch: string, text: string, --quiet, --preview] {
             if ($text | is-empty) { return }
@@ -284,7 +299,7 @@
             } else if $remoteChanged {
                 printRemoteDiff $repo ($diff | default { events: [] })
             }
-            printLocalDiff $repo $localFiles $pushed
+            printLocalDiff $repo $localFiles $pushed $result.patched?
             true
         }
         def printRepoResults [repo: string, results: list<record>, --quiet] {
