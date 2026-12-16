@@ -1,3 +1,0 @@
-# Hosts whose commits are expected in the config repositories: "name key", the key is the content of that
-# host's /root/.ssh/nixos-config.pub. Public keys only verify signatures, so this file is safe in a repository.
-# VICTUS ssh-ed25519 AAAA...

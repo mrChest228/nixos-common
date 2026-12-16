@@ -3,15 +3,16 @@
 # Installed and given a sudo rule by sys/config/packages+security.nix, cfg-sync/cfg-perms units in services.nix (cfg-sync runs `cfg sync --quiet`).
 # Called by update, rebuild and reconf for commits and permissions.
 # Usage:
-#   cfg commit [message] [--host (-h) <host|cur|com>] [--all (-a)] [--single (-s)] [--no-add (-n)] — commit and push changes
+#   cfg commit [message] [--host (-h) <host|cur|com>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d)] — commit and push changes;
+#     --diff shows the changed lines with their line numbers, except the files of cfg.diffIgnore
 #   cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--help] — rename this or an earlier commit
 #     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order
 #   cfg sync [--host (-h) <host|cur|com>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm a rewritten history
 #   cfg perms — repair config repository permissions
-#   cfg hold [.|path|repo|all|com|cur] [--host (-h) <repo>] — pause cfg fetch/push; local commits and renames still work.
+#   cfg hold [.|path|repo|all|com|cur] — pause cfg fetch/push; local commits and renames still work.
 #     No target: the repository of the current directory. A hold is not the command lock: --no-lock does not bypass it
-#   cfg hold list (or status) — which repositories are held, by whom and since when
-#   cfg unhold [.|path|repo|all|com|cur] [--host (-h) <repo>] — resume cfg fetch/push
+#   cfg hold-list — the held repositories, by whom and since when
+#   cfg unhold [.|path|repo|all|com|cur] — resume cfg fetch/push
 # Examples:
 #   cfg commit "niri: blur"
 #   cfg rename "niri: blur"
@@ -19,7 +20,6 @@
 #   cfg rename -1 "niri: blur"   # the same
 #   cfg sync --host cur
 #   cfg hold                   # hold the repository I am in
-#   cfg hold --host list       # a repository that is really named "list"
 #   cfg sync --branch server   # that branch in every repo that has it, no checkout
 { lib, pkgs, vars, com, cur }:
 let

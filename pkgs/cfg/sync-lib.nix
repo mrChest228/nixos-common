@@ -185,7 +185,7 @@
                     return { online: true, state: "up-to-date" }
                 }
             }
-            let diff = if $accepted == null { null } else { historyDiff $repo $accepted $candidate }
+            let diff = if $accepted == null { null } else { historyDiff $repo $accepted $candidate --incoming }
             if $accepted != null and not $diff.kept { return ((catastropheResult "remote" $branch $diff $accepted $candidate (worktreeFiles $repo)) | upsert gitDir $gitDir) }
             applyRepoSync $repo $gitDir $branch $accepted $candidate $diff
         }
@@ -258,7 +258,7 @@
             let candidate = $fetch.candidate
             let base = if $accepted == null { $candidate } else { $accepted }
             if $local == $base {
-                let diff = (historyDiff $repo $base $candidate)
+                let diff = (historyDiff $repo $base $candidate --incoming)
                 mut rewriteAccepted = false
                 if not $diff.kept {
                     if $on_rewrite == null or not (do $on_rewrite $base $candidate) { return (catastropheResult "remote" $branch $diff $base $candidate) }
@@ -286,7 +286,7 @@
                 updateRemoteBranchRef $repo $branch $local
                 return { online: true, state: "pushed", branch: $branch, diff: null, accepted: $base, candidate: $local, pushed: (commitsToPush $repo $base $local) }
             }
-            let remoteDiff = (historyDiff $repo $base $candidate)
+            let remoteDiff = (historyDiff $repo $base $candidate --incoming)
             let localDiff = (historyDiff $repo $base $local)
             if not $remoteDiff.kept { if $on_rewrite == null or not (do $on_rewrite $base $candidate) { return (catastropheResult "remote" $branch $remoteDiff $base $candidate) } }
             if not $localDiff.kept { return (catastropheResult "local" $branch $localDiff $base $local) }

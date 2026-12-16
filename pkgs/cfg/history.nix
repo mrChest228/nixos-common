@@ -31,6 +31,15 @@
             if $result.exit_code != 0 { error make { msg: $"($repo): commit-tree failed\n($result.stderr)" } }
             $result.stdout | str trim
         }
+        # hash -> "unsigned" or "unknown key" for the commits without a good signature of a known host;
+        # empty while this host has no key to build that list from
+        def commitSignatureFaults [repo: string, hashes: list<string>] {
+            if ($hashes | is-empty) or not (signersKnown) { return {} }
+            gitSafe $repo log --no-walk=unsorted '--format=%H %G?' ...$hashes | complete | get stdout | lines | reduce --fold {} { |line, faults|
+                let fields = ($line | split row " ")
+                if $fields.1 == "G" { $faults } else { $faults | upsert $fields.0 (if $fields.1 == "N" { "unsigned" } else { "unknown key" }) }
+            }
+        }
         def historyCommits [repo: string, hashes: list<string>] {
             if ($hashes | is-empty) { return [] }
             let result = (gitSafe $repo log --no-walk=unsorted '--format=%H%x1f%s%x1f%ad' '--date=format:%Y-%m-%d %H:%M:%S' ...$hashes | complete)
@@ -53,11 +62,12 @@
             }
         }
         # checks first-parent trees, allowing message-only renames but no deleted or changed commits
-        def historyDiff [repo: string, accepted: string, candidate: string] {
+        # --incoming: the candidate came from origin, its new commits must carry a known host's signature
+        def historyDiff [repo: string, accepted: string, candidate: string, --incoming] {
             if $accepted == $candidate { return (historyResult $repo true [] [] []) }
             if (gitSafe $repo merge-base --is-ancestor $accepted $candidate | complete | get exit_code) == 0 {
                 let added = (commitRecords (historyRange $repo $"($accepted)..($candidate)"))
-                return (historyResult $repo true [] $added ($added | each { |commit| { kind: "added", commit: $commit } }))
+                return (historyResult $repo true [] $added ($added | each { |commit| { kind: "added", commit: $commit } }) --incoming=$incoming)
             }
 
             let mergeBase = (gitSafe $repo merge-base $accepted $candidate | complete)
@@ -93,20 +103,23 @@
             } else {
                 []
             }
-            historyResult $repo $kept $deleted $added $events
+            historyResult $repo $kept $deleted $added $events --incoming=$incoming
         }
         # a lock entry with the same rev but another narHash can't come from an honest update: treated like deleted history
         def lockTampered [repo: string, commits: list<record>] {
             $commits | any { |commit| (commitFlakeInputs $repo $commit.hash).changes | any { |change| $change.kind == "narHash" } }
         }
-        def historyResult [repo: string, kept: bool, deleted: list<record>, added: list<record>, events: list<record>] {
+        def historyResult [repo: string, kept: bool, deleted: list<record>, added: list<record>, events: list<record>, --incoming] {
             if $kept and (lockTampered $repo $added) { return { kept: false, reason: "narHash", deleted: [], added: $added, events: [] } }
+            # renamed and rehashed commits are new objects too
+            let arrived = ($added | get hash) ++ ($events | where kind != "added" | get newHash)
+            if $kept and $incoming and (commitSignatureFaults $repo $arrived | is-not-empty) { return { kept: false, reason: "signature", deleted: [], added: $added, events: [] } }
             { kept: $kept, reason: (if $kept { "" } else { "history" }), deleted: $deleted, added: $added, events: $events }
         }
         # Confirm before accepting a rewritten history.
         def confirmRewrite [repo: string, branch: string, accepted: string, candidate: string] {
             if not (is-terminal --stdin) { return false }
-            let diff = (historyDiff $repo $accepted $candidate)
+            let diff = (historyDiff $repo $accepted $candidate --incoming)
             printRepoHeading $repo
             printBranchHeading $branch
             printSectionHeading "remote"

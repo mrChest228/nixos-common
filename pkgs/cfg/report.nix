@@ -53,14 +53,50 @@
                 printFileLine $REPORT_INDENT.item $file.letter $file.path $file.date --dark
             }
         }
-        # the hunks of every file of a commit, in the order of its file rows; a file's block is cut after 60 lines
+        # Files whose lines --diff never shows: one glob per line in DIFF_IGNORE (the NixOS option cfg.diffIgnore),
+        # read on every run. Lock files have their own Inputs block, secrets are ciphertext.
+        const DIFF_IGNORE = "/etc/nixos-config/diff-ignore"
+        def diffIgnored [] {
+            if not ($DIFF_IGNORE | path exists) { return [ "flake.lock" ] }
+            open --raw $DIFF_IGNORE | lines | each { |line| $line | str trim } | where { |line| $line != "" and not ($line | str starts-with "#") }
+        }
+        # The changed lines of a commit by file path, as { number, text } rows: `number` is the line's number in
+        # the new file ("" for a removed line), `text` starts with +, - or a space. Git's "@@ -a,b +c,d @@" hunk
+        # headers (b old lines from line a became d new lines from line c) only feed the numbering; a row of
+        # "..." stands between hunks. A file's block is cut after 60 rows.
         def commitHunks [repo: string, hash: string] {
-            let patch = (gitSafe $repo --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- | complete | get stdout)
-            $patch | split row --regex '(?m)^diff --git ' | skip 1 | each { |block|
+            let excluded = (diffIgnored | each { |glob| $":\(exclude,glob\)**/($glob)" })
+            let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...$excluded | complete | get stdout)
+            $patch | split row --regex '(?m)^diff --git ' | skip 1 | reduce --fold {} { |block, files|
                 let lines = ($block | lines | skip 1)
+                let path = ($lines | where { |line| $line =~ '^(\+\+\+ b/|--- a/|rename to )' } | last 1 | each { |line| $line | str replace --regex '^(\+\+\+ b/|--- a/|rename to )' "" } | get -o 0)
                 let start = ($lines | enumerate | where { |line| ($line.item | str starts-with "@@") or ($line.item | str starts-with "Binary files") } | get -o 0.index)
-                let hunks = if $start == null { [] } else { $lines | skip $start }
-                if ($hunks | length) > 60 { $hunks | take 60 | append $"[(($hunks | length) - 60) more lines: git show ($hash | str substring 0..7)]" } else { $hunks }
+                if $path == null or $start == null { return $files }
+                mut rows = []
+                mut number = 0
+                for line in ($lines | skip $start) {
+                    if ($line | str starts-with "@@") {
+                        if ($rows | is-not-empty) { $rows = ($rows | append { number: "", text: "..." }) }
+                        $number = ($line | parse --regex '^@@ -\S+ \+(?<start>\d+)' | get 0.start | into int)
+                    } else if ($line | str starts-with "-") {
+                        $rows = ($rows | append { number: "", text: $line })
+                    } else if ($line | str starts-with "\\") or ($line | str starts-with "Binary files") {
+                        $rows = ($rows | append { number: "", text: $"[($line | str replace --regex '^\\ ' "")]" })
+                    } else {
+                        $rows = ($rows | append { number: ($number | into string), text: $line })
+                        $number += 1
+                    }
+                }
+                let rows = if ($rows | length) > 60 { $rows | take 60 | append { number: "", text: $"[(($rows | length) - 60) more lines: git show ($hash | str substring 0..7)]" } } else { $rows }
+                $files | upsert $path $rows
+            }
+        }
+        def printHunkRows [rows: list<record>] {
+            let width = ($rows | each { |row| $row.number | str length } | append 1 | math max)
+            for row in $rows {
+                let text = (cleanDiagnostic $row.text)
+                let color = if ($text | str starts-with "+") { $REPORT_COLOR.green } else if ($text | str starts-with "-") { $REPORT_COLOR.red } else if ($text | str starts-with "[") or $text == "..." { $REPORT_COLOR.darkGray } else { $REPORT_COLOR.reset }
+                print $"($REPORT_INDENT.patch)($REPORT_COLOR.darkGray)($row.number | fill --alignment right --width $width)($REPORT_COLOR.reset) ($color)($text)($REPORT_COLOR.reset)"
             }
         }
         # one row per file: status from --name-status, +added/-deleted lines from --numstat (same order; "-" for binary);
@@ -69,7 +105,7 @@
         def printCommitFiles [repo: string, hash: string, --mtime, --patch] {
             let rows = (gitSafe $repo diff-tree --no-commit-id -r --name-status -M -C --root $hash | complete | get stdout | lines)
             let stats = (gitSafe $repo diff-tree --no-commit-id -r --numstat -M -C --root $hash | complete | get stdout | lines)
-            let hunks = if $patch { commitHunks $repo $hash } else { [] }
+            let hunks = if $patch { commitHunks $repo $hash } else { {} }
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
                 let letter = ($parts | first | str substring 0..0)
@@ -83,7 +119,7 @@
                 let date = if $mtime { (fileRecord $repo $letter $newPath).date } else { "" }
                 let date = if $date == "?" and $letter != "D" { "" } else { $date }
                 printFileLine $REPORT_INDENT.detail $letter $"($path)($counts)" $date
-                for line in ($hunks | get -o $entry.index | default []) { printPatchLine (cleanDiagnostic $line) $REPORT_INDENT.patch }
+                printHunkRows ($hunks | get -o $newPath | default [])
             }
         }
         # with lock changes a commit gets two blocks, "Inputs:" then "Files:", both at the file indent
@@ -97,20 +133,17 @@
             }
             printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
         }
-        # who signed the commit according to common/allowed_signers: a host name, "unsigned", "unknown key"
-        # (signed by a key the file does not list), or "" while the file lists no keys
-        def commitSigner [repo: string, hash: string] {
-            if not (signersKnown) { return "" }
-            let fields = (gitSafe $repo log -1 '--format=%G?%x1f%GS' $hash | complete | get stdout | str trim | split row "\u{1f}")
-            if $fields.0 == "G" { $fields.1 } else if $fields.0 == "N" { "unsigned" } else { "unknown key" }
-        }
         def printHistoryCommit [repo: string, letter: string, commit: record, --mtime, --patch] {
             let mark = (changeMark $letter)
             let hash = ($commit.hash | str substring 0..7)
-            # a signature says which host key made the commit, not which person sat at that host
-            let who = (commitSigner $repo $commit.hash)
-            let signer = if $who == "" { "" } else if $who in [ "unsigned" "unknown key" ] { $"  ($REPORT_COLOR.redBold)($who | str uppercase)($REPORT_COLOR.reset)" } else { $"  ($REPORT_COLOR.darkGray)signed ($who)($REPORT_COLOR.reset)" }
-            print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($hash)($REPORT_COLOR.reset) ($mark.color)($commit.subject)($REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)($signer)"
+            # a good signature is the normal case and is not mentioned; it says which host key made the commit,
+            # not which person sat at that host
+            let fault = (commitSignatureFaults $repo [ $commit.hash ] | get -o $commit.hash)
+            if $fault == null {
+                print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($hash)($REPORT_COLOR.reset) ($mark.color)($commit.subject)($REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
+            } else {
+                print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($hash)($REPORT_COLOR.reset) ($REPORT_COLOR.redBold)!!! ($commit.subject) !!!  ($fault | str uppercase)($REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
+            }
             printCommitDetails $repo $commit.hash --mtime=$mtime --patch=$patch
         }
         # renamed (R) or only rehashed (no mark, yellow) commit; the tree is unchanged, so only the lock changes are listed
@@ -199,7 +232,11 @@
             syncEvidence $repo $branch $"Rewrite from ($direction): ($reason)\n($evidence)" --quiet=$quiet --preview=$preview
         }
         def printCatastrophe [repo: string, diff: record] {
-            let reason = if ($diff.reason? | default "") == "narHash" { "narHash changed for the same rev" } else { $"($diff.deleted | length) commits deleted" }
+            let reason = match ($diff.reason? | default "") {
+                "narHash" => "narHash changed for the same rev"
+                "signature" => "commits not signed by a known host"
+                _ => $"($diff.deleted | length) commits deleted"
+            }
             print -e $"($REPORT_INDENT.item)($REPORT_COLOR.redBold)CATASTROPHE: ($reason), branch skipped($REPORT_COLOR.reset)"
             for commit in $diff.deleted {
                 printHistoryCommit $repo "D" $commit

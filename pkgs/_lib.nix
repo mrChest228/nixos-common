@@ -34,9 +34,11 @@
     # this host's key for the config repositories: its public half is a deploy key of every repository the host may
     # use, and the signer of the commits made here
     hostKey = "/root/.ssh/nixos-config";
-    # public keys of the hosts whose commits are expected, one "name ssh-ed25519 AAAA..." per line (git's
-    # allowed signers format). Public keys only verify, they open nothing, so the file lives in the repository
-    signers = "${vars.configPath}/common/allowed_signers";
+    # Whose commits are expected (git's allowed signers format, "name ssh-ed25519 AAAA..." per line). Built on
+    # every run from this host's own public key plus signersExtra, the other hosts' keys. The repositories are
+    # public and the keys are not for publishing, so neither file is in a repository
+    signers = "/run/nixos-config/allowed_signers";
+    signersExtra = "/root/.ssh/nixos-config-signers";
     # PATH for root scripts. sudo keeps the caller's PATH on NixOS, so the impl replaces it: a fake nix/git
     # earlier in the user's PATH would otherwise run as root. Everything the scripts run themselves is
     # called by full path; PATH only serves programs those start by name:
@@ -46,11 +48,15 @@
     # index.lock for the moment it rewrites the index and removes it; cfg.lock stays, what counts is the flock on
     # it, held while a cfg command works on the repository. Mode 0600: a flock needs only an open descriptor, so
     # a readable lock file would let any user block cfg. The file says who holds the lock.
+    # A command run by hand waits for a busy repository 5 times 3 s, saying each time who holds it; the service
+    # does not wait, its next run is 2 minutes away. Waiters are not queued: when the lock is released the
+    # kernel wakes whichever it picks.
     # Usage: <mode> <label> <impl> <repo path>... -- <args>; mode wait runs `impl args` once under all the locks,
     # sync/sync-quiet run `impl sync --host <repo>` per repository, each under its own lock
     lockRunner = pkgs.writeScript "nixos-config-lock" ''
         #!${pkgs.nushell}/bin/nu -n
         const BUSY = 75  # flock's exit code here when the lock was not free in time
+        const TRIES = 5
         def lockFile [repo: string] {
             let dir = (^${bin.git} -C $repo rev-parse --path-format=absolute --git-common-dir | complete)
             if $dir.exit_code != 0 { error make { msg: $"($repo): cannot resolve Git directory\n($dir.stderr)" } }
@@ -62,23 +68,22 @@
             let owner = (try { open --raw $file | str trim } catch { "" })
             if ($owner | is-empty) { "unknown" } else { $owner }
         }
-        # runs the rest under the repo's lock: at once when it is free, else after waiting up to 9 s
+        # runs the rest under the repo's lock: at once when it is free, else (not the service) after waiting
         def --wrapped acquire [mode: string, label: string, repo: string, ...args: string] {
             let file = (lockFile $repo)
             let quiet = $mode == "sync-quiet"
-            for wait in [ "0" "9" ] {
+            for try in 0..(if $quiet { 0 } else { $TRIES }) {
+                if $try > 0 { print -e $"(ansi dark_gray)($repo): busy, waiting ($try)/($TRIES): (holder $file)(ansi reset)" }
                 let rc = (try {
-                    ^${bin.flock} --close -E $BUSY -w $wait $file ${pkgs.nushell}/bin/nu -n $env.CURRENT_FILE held $mode $label $file ...$args
+                    ^${bin.flock} --close -E $BUSY -w (if $try == 0 { "0" } else { "3" }) $file ${pkgs.nushell}/bin/nu -n $env.CURRENT_FILE held $mode $label $file ...$args
                     0
                 } catch { |e| $e.exit_code? | default 1 })
                 if $rc != $BUSY { return $rc }
-                if $wait == "0" and not $quiet { print -e $"(ansi dark_gray)($repo): waiting for (holder $file)(ansi reset)" }
             }
-            let message = $"($repo): lock busy for 9 s, skipped ($label); holder: (holder $file)"
             if $quiet {
-                ^${bin.logger} -t nixos-config -- $message
+                ^${bin.logger} -t nixos-config -- $"($repo): busy, skipped ($label); holder: (holder $file)"
             } else {
-                print -e $"(ansi yellow)($message)(ansi reset)"
+                print -e $"(ansi yellow)($repo): still busy after ($TRIES * 3) s, ($label) not run; holder: (holder $file)(ansi reset)"
             }
             $BUSY
         }
@@ -204,7 +209,8 @@
             }
         }
         # all git calls go through this: hooks and fsmonitor are disabled so the repos' own hooks/watchers can't run, and the deploy key is used for SSH remotes.
-        # Manual Git uses its own locks. Sync checks for manual work first; other commands wait up to 9 s for index.lock.
+        # Git run by hand knows nothing of cfg.lock and takes only its own index.lock, for the moment it rewrites
+        # the index. cfg waits for that file 5 times 3 s, naming the process that holds it.
         def gitDirectory [repo: string] {
             let cached = (try { if $env._CFG_GIT_CONTEXT?.repo? == $repo { $env._CFG_GIT_CONTEXT.dir } } catch { null })
             if $cached != null { return $cached }
@@ -216,15 +222,28 @@
             let dir = (gitDirectory $repo)
             with-env { _CFG_GIT_CONTEXT: { repo: $repo, dir: $dir } } { do $action $dir }
         }
+        # the process that has Git's index.lock open: "PID=1234 user=gena command=git commit -m x"
+        def indexLockHolder [indexLock: string] {
+            let fds = (^${bin.find} /proc -maxdepth 3 -path '/proc/[0-9]*/fd/*' -lname $indexLock | complete | get stdout | lines)
+            if ($fds | is-empty) { return "no process has index.lock open" }
+            let pid = ($fds.0 | split row "/" | get 2)
+            let command = (try { open --raw $"/proc/($pid)/cmdline" | decode utf-8 | str replace --all (char nul) " " | str trim } catch { "?" })
+            let user = (^${bin.stat} -c %U $"/proc/($pid)" | complete | get stdout | str trim)
+            $"PID=($pid) user=($user) command=($command)"
+        }
         def --wrapped gitSafe [repo: string, ...args: string] {
             let input = $in
             let indexLock = ([(gitDirectory $repo) "index.lock"] | path join)
             mut tries = 0
-            while ($indexLock | path exists) and $tries < 3 {
-                sleep 3sec
+            while ($indexLock | path exists) {
+                let who = (indexLockHolder $indexLock)
+                if $tries >= 5 { error make { msg: $"($repo): Git is still busy after 15 s \(($who)\); if no Git is running, ($indexLock) is stale: remove it" } }
                 $tries += 1
+                print -e $"(ansi dark_gray)($repo): Git is busy, waiting ($tries)/5: ($who)(ansi reset)"
+                sleep 3sec
+                # a script of several git commands takes the lock again at once: give it a second
+                if not ($indexLock | path exists) { sleep 1sec }
             }
-            if ($indexLock | path exists) { error make { msg: $"($repo): ($indexLock) was not released in 9 s; check for an active Git process before removing a stale lock" } }
             # the host key ${hostKey} both reaches origin and signs every commit made here (commit, amend, rebase);
             # commit-tree ignores commit.gpgSign and is given -S where it is called
             let gitArgs = [
@@ -235,11 +254,22 @@
             ] ++ $args
             if $input == null { ^${bin.git} ...$gitArgs } else { $input | ^${bin.git} ...$gitArgs }
         }
+        # writes ${signers}; false while this host has no key, then nothing can be verified
         def signersKnown [] {
-            ("${signers}" | path exists) and (open --raw "${signers}" | lines | any { |line| ($line | str trim) != "" and not ($line | str trim | str starts-with "#") })
+            if not ("${hostKey}.pub" | path exists) { return false }
+            let own = "${vars.host} " + (open --raw "${hostKey}.pub" | str trim | split row " " | take 2 | str join " ")
+            let extra = if ("${signersExtra}" | path exists) { open --raw "${signersExtra}" | lines | where { |line| ($line | str trim) != "" and not ($line | str trim | str starts-with "#") } } else { [] }
+            let text = (([ $own ] ++ $extra | str join (char nl)) + (char nl))
+            if (try { open --raw "${signers}" } catch { "" }) != $text {
+                ^${bin.mkdir} -p -m 0700 -- ("${signers}" | path dirname)
+                let tmp = $"${signers}.($nu.pid)"
+                $text | save --force $tmp
+                mv --force $tmp "${signers}"
+            }
+            true
         }
         def requireHostKey [] {
-            if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it; create it with ssh-keygen -t ed25519 -f ${hostKey} -N \"\" -C nixos-config@${vars.host}" } }
+            if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it; create it with ssh-keygen -t ecdsa -b 384 -f ${hostKey} -N \"\" -C nixos-config@${vars.host}" } }
         }
         # Notices of the timer-run sync: the journal plus a desktop notification, rate-limited. The state survives
         # reboots: one file per subject with the text, when it was first seen and when it was last reported.

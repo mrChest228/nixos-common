@@ -9,6 +9,9 @@
         def "main sync" [--host(-h): string, --all(-a), --branch(-b): string, --quiet(-q), --no-lock, --batch] {
             if $all and ($branch | is-not-empty) { error make { msg: "--all and --branch can't be used together" } }
             let repos = if ($host | is-not-empty) { [ (hostRepo $host) ] } else { configRepos }
+            # the service first asks, without a lock, which repositories have anything to do; only those are locked
+            let repos = if $quiet and not $no_lock { $repos | par-each --keep-order { |repo| if (repoIdle $repo) { null } else { $repo } } | compact } else { $repos }
+            if ($repos | is-empty) { return }
             if not $no_lock {
                 let mode = if $quiet { "sync-quiet" } else { "sync" }
                 let flags = ([
@@ -57,11 +60,36 @@
             }
             { ok: true, printed: false, skipped: true }
         }
+        const DIRTY_QUIET = 10min
+        # Nothing for the service to do, found without a lock and without writing to the repository: no hold, no
+        # unfinished Git operation, a clean worktree, nothing reported earlier that may now be over, and every
+        # local branch equal both to its origin/<branch> and to the branch on origin itself (one ls-remote).
+        # Offline or in doubt: not idle, the locked sync decides.
+        def repoIdle [repo: string] {
+            try {
+                if (repoHeld $repo) { return false }
+                let name = ($repo | path basename)
+                if ($NOTICE_DIR | path exists) and (ls $NOTICE_DIR | get name | path basename | any { |file| $file == $name or ($file | str starts-with $"($name).") or ($file | str starts-with $"($name)_") }) { return false }
+                let gitDir = (^${bin.git} -C $repo rev-parse --absolute-git-dir | str trim)
+                if (repoOperation $repo $gitDir --index) != null { return false }
+                if (gitSafe $repo --no-optional-locks status --porcelain=v1 | complete | get stdout | str trim) != "" { return false }
+                if (repoHasPendingRefs $repo) { return false }
+                let listed = (gitSafe $repo ls-remote --heads origin | complete)
+                if $listed.exit_code != 0 { return false }
+                let origin = ($listed.stdout | lines | parse "{oid}\t{ref}")
+                gitOut $repo for-each-ref '--format=%(objectname) %(refname)' refs/heads/ | lines | split column " " oid ref | all { |local|
+                    ($origin | where ref == $local.ref | get -o 0.oid) == $local.oid
+                }
+            } catch { false }
+        }
         def syncHeld [repo: string, --quiet] {
             let marker = (holdPath $repo)
             let note = (open --raw $marker | str trim | split row " ")
             let since = (try { $note | get 1 | into datetime } catch { ls -D $marker | get 0.modified })
             if $quiet {
+                # files changed within the last 10 minutes: the holder is at work and needs no reminder
+                let changed = (lastDirtyChange $repo (gitDirectory $repo))
+                if $changed != null and ((date now) - $changed) < $DIRTY_QUIET { return { ok: true, printed: false, skipped: true } }
                 let age = ((date now) - $since | format duration hr | str replace --regex '\.\d+' "")
                 notice $"($repo | path basename).hold" $"($repo): on hold for ($age) \(by ($note.0)\); cfg unhold resumes sync" 1hr 30min --subject $"hold ($note | str join ' ')" --since=$since --urgency normal
                 { ok: true, printed: false, skipped: true }
@@ -73,25 +101,28 @@
         # repository alone, silently for the first 10 minutes, then with a notice on every run (commit, or cfg hold
         # for a long job). After 10 minutes without a change it syncs with autostash, saying so once.
         # A manual `cfg sync` never waits. Returns true when the service must skip the repository now.
-        const DIRTY_QUIET = 10min
+        # when the uncommitted changes were last touched; null for a clean worktree
+        def lastDirtyChange [repo: string, gitDir: string] {
+            # --no-optional-locks: a plain status rewrites the index to refresh it, which would look like staging
+            let paths = (gitSafe $repo --no-optional-locks status --porcelain=v1 --no-renames -z | complete | get stdout | split row (char nul) | where { |entry| $entry != "" } | each { |entry| $entry | str substring 3.. })
+            if ($paths | is-empty) { return null }
+            # a deleted file has no time of its own: its directory changed then; staging touches the index
+            $paths | each { |path|
+                let full = ([$repo $path] | path join)
+                let seen = if ($full | path exists) { $full } else { $full | path dirname }
+                try { ls -D $seen | get 0.modified } catch { null }
+            } | append (try { ls -D ([$gitDir "index"] | path join) | get 0.modified } catch { null }) | compact | math max
+        }
         def dirtyWait [repo: string, gitDir: string] {
             let name = ($repo | path basename)
             let key = $"($name).dirty"
-            # --no-optional-locks: a plain status rewrites the index to refresh it, which would look like staging
-            let paths = (gitSafe $repo --no-optional-locks status --porcelain=v1 --no-renames -z | complete | get stdout | split row (char nul) | where { |entry| $entry != "" } | each { |entry| $entry | str substring 3.. })
-            if ($paths | is-empty) {
+            let last = (lastDirtyChange $repo $gitDir)
+            if $last == null {
                 clearNotice $key
                 clearNotice $"($key)-sync"
                 return false
             }
-            # a deleted file has no time of its own: its directory changed then; staging touches the index
-            let stamps = ($paths | each { |path|
-                let full = ([$repo $path] | path join)
-                let seen = if ($full | path exists) { $full } else { $full | path dirname }
-                try { ls -D $seen | get 0.modified } catch { null }
-            } | append (try { ls -D ([$gitDir "index"] | path join) | get 0.modified } catch { null }) | compact)
             let now = (date now)
-            let last = ($stamps | math max)
             let saved = (try { open --raw (noticePath $key) | from json | get since | into datetime } catch { $now })
             if ($now - $last) < $DIRTY_QUIET {
                 clearNotice $"($key)-sync"
@@ -104,7 +135,8 @@
             false
         }
         def syncOneRepo [repo: string, gitDir: string, selected: string, --all, --quiet] {
-            let operation = (repoOperation $repo $gitDir --index)
+            # a Git at work right now (index.lock): the service skips, a manual sync waits for it in gitSafe
+            let operation = (repoOperation $repo $gitDir --index=$quiet)
             if $operation != null { return (syncSkip $repo $operation --quiet=$quiet) }
             clearNotice $"($repo | path basename).skip"
             clearNotice $"($repo | path basename).skip-log"

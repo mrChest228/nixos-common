@@ -7,8 +7,13 @@
         def repoHeld [repo: string] {
             holdPath $repo | path exists
         }
+        # who holds the repository and since when, as written by cfg hold: "<user> <time>"
+        def holdNote [repo: string] {
+            let note = (open --raw (holdPath $repo) | str trim | split row " ")
+            { by: $note.0, since: ($note | get -o 1 | default "") }
+        }
         def warnHeld [repo: string] {
-            print -e $"($REPORT_COLOR.yellowBold)($repo): repo on hold, not pushed($REPORT_COLOR.reset)"
+            print -e $"($REPORT_COLOR.yellowBold)($repo): repo on hold by ((holdNote $repo).by), not pushed($REPORT_COLOR.reset)"
         }
         def syncBeforeLocalChange [repo: string, --pause] {
             if (repoHeld $repo) {
@@ -17,9 +22,7 @@
             }
             repoSync $repo --pause=$pause
         }
-        # --host: a repository name as is, for the names the grammar reserves (list, status, all)
-        def holdTargets [target: string, --host] {
-            if $host { return [ (hostRepo $target) ] }
+        def holdTargets [target: string] {
             if $target == "all" { return (configRepos | where { |r| ($r | path join ".git" | path exists) }) }
             if ($target | str contains "/") or $target == "." {
                 let path = ($target | path expand)
@@ -30,12 +33,11 @@
             }
             [ (hostRepo $target) ]
         }
-        def changeHold [target: string, hold: bool, --host, --no-lock] {
-            let repos = (holdTargets $target --host=$host)
+        def changeHold [target: string, hold: bool, --no-lock] {
+            let repos = (holdTargets $target)
             let action = if $hold { "hold" } else { "unhold" }
             if not $no_lock {
-                let selection = if $host { [ "--host" $target ] } else { [ $target ] }
-                withRepoLocks wait $"cfg ($action)" $repos $action ...$selection --no-lock
+                withRepoLocks wait $"cfg ($action)" $repos $action $target --no-lock
             }
             let names = ($repos | each { |repo| $repo | path basename } | str join ", ")
             if not (confirmHuman $"($action) sync for ($names)?") { exit 1 }
@@ -53,32 +55,20 @@
                 print $message
             }
         }
-        def holdList [] {
-            configRepos | each { |repo|
-                let marker = (holdPath $repo)
-                let note = (if ($marker | path exists) { open --raw $marker | str trim | split row " " } else { [ "" "" ] })
-                { repository: ($repo | path basename), held: ($marker | path exists), by: $note.0, since: ($note | get -o 1 | default "") }
-            }
+        # Usage: cfg hold [. | <path> | <repo> | all | com | cur]
+        # No target: the repository of the current directory.
+        def "main hold" [target?: string, --no-lock] {
+            changeHold ($target | default ".") true --no-lock=$no_lock
         }
-        # Usage: cfg hold [list|status | . | <path> | <repo> | all | com | cur] [--host (-h) <repo>]
-        # No target: the repository of the current directory. `list` and `status` are words of the command; a
-        # repository with such a name goes through --host (the shell removes quotes, cfg never sees them).
-        def "main hold" [target?: string, --host(-h): string, --no-lock] {
-            if ($host | is-not-empty) {
-                if $target != null { error make { msg: "cfg hold: give a target or --host, not both" } }
-                changeHold $host true --host --no-lock=$no_lock
-            } else if $target in [ "list" "status" ] {
-                holdList
-            } else {
-                changeHold ($target | default ".") true --no-lock=$no_lock
-            }
+        def "main unhold" [target?: string, --no-lock] {
+            changeHold ($target | default ".") false --no-lock=$no_lock
         }
-        def "main unhold" [target?: string, --host(-h): string, --no-lock] {
-            if ($host | is-not-empty) {
-                if $target != null { error make { msg: "cfg unhold: give a target or --host, not both" } }
-                changeHold $host false --host --no-lock=$no_lock
-            } else {
-                changeHold ($target | default ".") false --no-lock=$no_lock
+        # Usage: cfg hold-list — the held repositories. A command of its own, so that every word after
+        # `cfg hold` stays a target and a repository may be named "list"
+        def "main hold-list" [] {
+            configRepos | where { |repo| repoHeld $repo } | each { |repo|
+                let note = (holdNote $repo)
+                { repository: ($repo | path basename), by: $note.by, since: $note.since }
             }
         }
 ''

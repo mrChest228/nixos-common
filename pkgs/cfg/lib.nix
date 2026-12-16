@@ -88,8 +88,8 @@
             }
             { files: $files, committed: $committed, hash: (if $committed { gitOut $repo rev-parse HEAD } else { "" }) }
         }
-        # --patch: the report shows the changed lines of the commit made here, under its files — the same in a
-        # terminal, a tty and a pipe, and once: a later sync lists the commit without them
+        # --patch (cfg commit --diff): the report shows the changed lines of the commit made here under its files,
+        # the same in a terminal, a tty and a pipe
         def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add, --patch] {
             let changes = (commitRepo $repo $message --no-add=$no_add)
             let patched = if $patch { $changes.hash } else { "" }
