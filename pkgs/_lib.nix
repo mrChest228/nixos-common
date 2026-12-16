@@ -223,16 +223,69 @@
             let gitArgs = [ -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c "core.sshCommand=${bin.ssh} -i /root/.ssh/nixos-config -o IdentitiesOnly=yes" ] ++ $args
             if $input == null { ^${bin.git} ...$gitArgs } else { $input | ^${bin.git} ...$gitArgs }
         }
-        # manual errors print in red; quiet errors go to the journal (with who ran the root command: sudo's caller, or
-        # root itself for the services) and notify the first user
+        # Notices of the timer-run sync: the journal plus a desktop notification, rate-limited. The state survives
+        # reboots: one file per subject with the text, when it was first seen and when it was last reported.
+        const NOTICE_DIR = "/var/lib/nixos-config/notices"
+        def noticePath [key: string] {
+            [$NOTICE_DIR ($key | str replace --all "/" "_")] | path join
+        }
+        def clearNotice [key: string] {
+            let file = (noticePath $key)
+            if ($file | path exists) { rm $file }
+        }
+        # error notices are keyed <repo>.error and <repo>_<branch>.error
+        def errorKey [label: string] {
+            ($label | str replace "${vars.configPath}/" "") + ".error"
+        }
+        def clearErrorNotices [repo: string] {
+            let name = ($repo | path basename)
+            if not ($NOTICE_DIR | path exists) { return }
+            for file in (ls $NOTICE_DIR | get name) {
+                let base = ($file | path basename)
+                if $base == $"($name).error" or (($base | str starts-with $"($name)_") and ($base | str ends-with ".error")) { rm $file }
+            }
+        }
+        # true when the notice is due: `first` after its subject was first seen (or after --since), then once
+        # per `every`. `subject` is the part of the text that does not change; a new subject starts over.
+        def noticeDue [key: string, subject: string, first: duration, every: duration, --since: datetime] {
+            let file = (noticePath $key)
+            let now = (date now)
+            let saved = (try { open --raw $file | from json } catch { null })
+            let state = if $saved != null and $saved.subject == $subject { $saved } else {
+                { subject: $subject, since: ($since | default $now | format date '%+'), last: null }
+            }
+            let due = if $state.last == null {
+                ($now - ($state.since | into datetime)) >= $first
+            } else {
+                ($now - ($state.last | into datetime)) >= $every
+            }
+            if $due or $saved != $state {
+                ^${bin.mkdir} -p -m 0700 -- $NOTICE_DIR
+                (if $due { $state | upsert last ($now | format date '%+') } else { $state }) | to json --raw | save --force $file
+            }
+            $due
+        }
+        # to the notification daemon of every configured user who has one running; the hint makes a new notice
+        # replace the previous one instead of piling up
+        def notifyUsers [text: string, --urgency: string = "critical"] {
+            for user in ${lib.toNu vars.users} {
+                try {
+                    ^${bin."systemd-run"} --quiet --collect --machine $"($user)@.host" --user ${bin."notify-send"} -u $urgency -a cfg -h string:x-canonical-private-synchronous:nixos-config "NixOS config" $text e> /dev/null
+                } catch { }
+            }
+        }
+        def notice [key: string, text: string, first: duration, every: duration, --subject: string, --since: datetime, --urgency: string = "critical", --journal-only] {
+            if not (noticeDue $key ($subject | default $text) $first $every --since=$since) { return }
+            ^${bin.logger} -t nixos-config -- $"($text) [by ($env.SUDO_USER? | default "root")]"
+            if not $journal_only { notifyUsers $text --urgency=$urgency }
+        }
+        # manual errors print in red; quiet errors (the service) go to the journal and to the users at once, and
+        # while the same error stays, again every 30 minutes rather than on every 2-minute run
         def reportProblem [repo: string, text: string, --quiet] {
             if not $quiet {
                 print -e $"(ansi red)($repo): ($text)(ansi rst)"
             } else {
-                ^${bin.logger} -t nixos-config $"($repo): ($text) [by ($env.SUDO_USER? | default "root")]"
-                try {
-                    ^${bin."systemd-run"} --quiet --machine $"${builtins.head vars.users}@.host" --user ${bin."notify-send"} -u critical "NixOS config" $text
-                } catch { }
+                notice (errorKey $repo) $"($repo): ($text)" 0sec 30min
             }
         }
         # direct subdirs of hm whose owner is none of {root, first user, expected owner} are foreign:
