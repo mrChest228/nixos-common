@@ -29,13 +29,11 @@
         "switch-to-configuration" = "/run/current-system/bin/switch-to-configuration";
         sudo = "/run/wrappers/bin/sudo";
     };
-    # nushell list literal of the users whose Home Manager these scripts switch and whose hm/<user> dirs they check
-    hmUsersNuList = "[ ${lib.concatMapStringsSep " " (u: "\"${u}\"") vars.users} ]";
-    # PATH for root scripts as a nushell list literal. sudo keeps the caller's PATH on NixOS, so the impl
-    # replaces it: a fake nix/git earlier in the user's PATH would otherwise run as root. Everything the
-    # scripts run themselves is called by full path; PATH only serves programs those start by name:
+    # PATH for root scripts. sudo keeps the caller's PATH on NixOS, so the impl replaces it: a fake nix/git
+    # earlier in the user's PATH would otherwise run as root. Everything the scripts run themselves is
+    # called by full path; PATH only serves programs those start by name:
     #   /run/current-system/sw/bin  nh runs nix and nixos-rebuild by name; nix/HM activation may call systemctl
-    childPathNuList = "[ \"/run/current-system/sw/bin\" ]";
+    childPath = [ "/run/current-system/sw/bin" ];
     lockRunner = pkgs.writeScript "nixos-config-lock" ''
         #!${pkgs.nushell}/bin/nu -n
         def --wrapped acquire [mode: string, label: string, repo: string, ...args: string] {
@@ -112,7 +110,7 @@
         # real script lives in the store: sudoers can only point at files users can't edit
         impl = pkgs.writeScript "${name}-impl" ''
             #!${pkgs.nushell}/bin/nu -n
-            $env.PATH = ${childPathNuList}
+            $env.PATH = ${lib.toNu childPath}
             use ${com + /sys/my-std.nu} *
             def --wrapped withRepoLocks [mode: string, label: string, repos: list<string>, ...args: string] {
                 let names = ($repos | each { |repo| $repo | path basename } | uniq | sort)
@@ -226,7 +224,7 @@
         # a stray owned-by-someone dir under hm can become code root evaluates after a passwordless reconf
         def foreignHmDirs [repos?: list<string>] {
             let firstUser = "${builtins.head vars.users}"
-            let users = ${hmUsersNuList}
+            let users = ${lib.toNu vars.users}
             mut bad = []
             for repo in ($repos | default (configRepos)) {
                 let hm = $"($repo)/hm"
@@ -296,7 +294,7 @@
             } else {
                 print $"(ansi red)hm/root is not owned and permissioned for root; skipping root's home switch(ansi rst)"
             }
-            for u in ${hmUsersNuList} {
+            for u in ${lib.toNu vars.users} {
                 if ((^${bin.id} -u $u | complete).exit_code != 0) {
                     print $"(ansi yellow)($u): no such user yet, skipping home switch(ansi rst)"
                     continue

@@ -13,7 +13,7 @@
         }
         def repairRepoPerms [repos: list<string>] {
             let firstUser = "${builtins.head vars.users}"
-            let users = [ ${lib.concatMapStringsSep " " (u: "\"${u}\"") vars.users} ]
+            let users = ${lib.toNu vars.users}
             let foreign = (foreignHmDirs $repos)
             let prunes = ($foreign | each { |d| [ "-path" $d "-prune" "-o" ] } | flatten)
             for repo in $repos {
