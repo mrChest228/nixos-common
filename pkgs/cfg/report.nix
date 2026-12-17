@@ -470,7 +470,7 @@
             }
             if $result.state == "both-moved" {
                 printBranchHeading $branch
-                print $"($REPORT_INDENT.section)($REPORT_COLOR.redBold)both local and origin have new commits, switch to it to sync, branch skipped($REPORT_COLOR.reset)"
+                print $"($REPORT_INDENT.section)($REPORT_COLOR.redBold)both local and remote have new commits, switch to it to sync, branch skipped($REPORT_COLOR.reset)"
                 return true
             }
             if $result.state == "conflict" {

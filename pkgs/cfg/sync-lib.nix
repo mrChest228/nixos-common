@@ -115,13 +115,13 @@
             mut onto = $renamed.newHash
             for commit in $upstream {
                 if $commit.parents != $previous {
-                    error make { msg: $"($repo): origin is not a linear continuation of ($accepted); local rename retained, resolve manually" }
+                    error make { msg: $"($repo): remote is not a linear continuation of ($accepted); local rename retained, resolve manually" }
                 }
                 $onto = (historyCommit $repo $commit.hash $onto)
                 $previous = $commit.hash
             }
             if $previous != $candidate {
-                error make { msg: $"($repo): could not replay origin ($candidate); local rename retained" }
+                error make { msg: $"($repo): could not replay remote ($candidate); local rename retained" }
             }
             { upstream: $renamed.newHash, onto: $onto }
         }
@@ -225,7 +225,7 @@
                 }
                 if $sync.state? == "catastrophe" {
                     if $report { return $sync }
-                    error make { msg: $"($repo): history on origin was rewritten, local copy kept" }
+                    error make { msg: $"($repo): history on remote was rewritten, local copy kept" }
                 }
                 if (repoBranch $repo) != $branch { error make { msg: $"($repo): checked-out branch changed during sync" } }
                 let refs = (currentTips $repo $branch)
