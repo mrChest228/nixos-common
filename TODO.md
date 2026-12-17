@@ -65,6 +65,34 @@ Done: `nix-verify` (weekly by default; daily on a server, see Server) re-reads e
 - [~] Server host (no repository yet; move this to its own list then): `storeVerify.calendar = "daily"`; journal 4G; `restartIfChanged = false` for stateful services, bcachefs subvolumes, hosts entries for the local network without the Internet.
 - [ ] Hashed password file for the user (with secrets, see Sessions).
 
+## Kernel hardening
+
+- [ ] Apply these settings in the NixOS module. After reboot, check that the IOMMU uses translated DMA and verify the three sysctl values.
+
+```nix
+boot.kernelParams = [                  # Pass these options to Linux at boot.
+    "iommu.passthrough=0"              # Use IOMMU address translation by default for device access to RAM.
+    "randomize_kstack_offset=on"       # Vary the kernel stack offset on each system call.
+];                                     # End of the kernel command line options.
+boot.kernel.sysctl = {                 # Apply these runtime settings through systemd-sysctl.
+    "kernel.randomize_va_space" = 2;   # Randomize process addresses, including the stack, mappings and heap.
+    "kernel.kptr_restrict" = 2;        # Show zero for kernel pointers printed with %pK, even to root.
+    "kernel.dmesg_restrict" = 1;       # Require CAP_SYSLOG to read the kernel log with dmesg.
+};                                     # End of the sysctl settings.
+```
+
+## Server disk encryption
+
+- [ ] One LUKS2 volume per disk, including the boot SSD, with bcachefs on top (`aes-xts-plain64 --key-size 512`, two 256-bit AES keys). Let cryptsetup choose the sector size from the device. Keep bcachefs data and metadata checksums for accidental corruption.
+- [?] SSD speed on the 7700X. Compare the same `fio` workload on scratch space with and without LUKS, including sequential transfers and small random I/O. Measure CPU time and tail latency as well as throughput. Try periodic TRIM through `allowDiscards` only if revealing unused ranges is acceptable.
+- [ ] HDD recovery after RAID failure takes priority over a second cipher. Use a single encryption layer with independent unlock and recovery keys per HDD. Each surviving member can then be unlocked on another machine with its own code, even if the SSD or array is lost. A shared password would also allow separate unlocks but would expose every member if leaked.
+- [?] Test recovery on a spare array before choosing the layout. A single unlocked member of a multi-device bcachefs may lack file data or metadata. If every HDD must be readable on its own, use a separate filesystem per HDD.
+- [?] SSD unlock via fTPM and [Lanzaboote Measured Boot](https://nix-community.github.io/lanzaboote/how-to-guides/enable-measured-boot.html). Include PCR 4 for the boot loader and Lanzaboote image alongside PCR 0 and 7. Test PCR 1 and 2 for stability on this board. Verify the generated policy after a rebuild and boot loader update. Test recovery after a TPM reset on a test setup. Verify RAM encryption support and activation on this CPU and board. The running OS can still read mounted data.
+- [?] Home-only boot. An IP address is public information. Require a separate home device to contribute a secret over an authenticated channel, with automatic unlock failing closed if unavailable. A separate TPM-only LUKS slot would bypass that requirement. If even a normal boot at home must leave the data locked, require a PIN or physical key before unlocking the protected volumes.
+- [ ] Generate an independent random 32-byte unlock key per HDD, root-only on the encrypted SSD, outside Git, the Nix store and initrd. Each key can be replaced separately. Access to the unlocked SSD as root exposes all keys kept there. For especially sensitive HDDs keep one required secret off the server.
+- [ ] Record a separate `systemd-cryptenroll --recovery-key` per LUKS volume on paper with its UUID, away from the server. Test each on a rescue system with compatible bcachefs support and without the original TPM or SSD key files. Check all slots for temporary passwords. Use Argon2id for any human passphrase (costs RAM and time per guess, paid at unlock only).
+- [ ] Keep the LUKS header on each disk for portability. Metadata is public, the volume key is encrypted in each slot. Keep protected offline `cryptsetup luksHeaderBackup` copies separate from the codes and refresh after slot changes. An old header and an old code still unlock the same volume key. Test header recovery on a copy.
+
 ## Sessions and login (frozen until common and VICTUS are merged, and FIDO2 is bought)
 
 - [~] Wayland manager per user in `vars`: together with this block.
