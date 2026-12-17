@@ -126,7 +126,7 @@
             printRepoHeading $repo
             printBranchHeading $branch
             printSectionHeading "remote"
-            printCatastrophe $repo $diff
+            printCatastrophe $repo $diff --asking
             rewriteEvidence $repo $branch { direction: "remote", diff: $diff, accepted: $accepted, candidate: $candidate } --preview
             confirmHuman (if $diff.reason == "signature" { "accept these commits?" } else { "take the remote history?" })
         }
@@ -136,7 +136,7 @@
             printRepoHeading $repo
             printBranchHeading $branch
             printSectionHeading "local"
-            printCatastrophe $repo $diff
+            printCatastrophe $repo $diff --asking
             rewriteEvidence $repo $branch { direction: "local", diff: $diff, accepted: $accepted, candidate: $candidate } --preview
             confirmHuman "push local history?"
         }

@@ -134,9 +134,11 @@
                 return (do $kept "stopped")
             })
             if $pushed.state == "catastrophe" {
-                let result = (($pushed | upsert localFiles $changes.files) | upsert remoteDiff $remoteDiff)
-                if (branchHasReport $result) { printRepoHeading $repo }
-                return (printBranchResult $repo $branch $result)
+                let result = ($pushed | merge { localFiles: $changes.files, remoteDiff: $remoteDiff, patched: $patched, pushed: (if $changes.committed { historyCommits $repo [ $changes.hash ] } else { [] }) })
+                printRepoHeading $repo
+                printBranchResult $repo $branch $result
+                if ($commits | is-not-empty) or $changes.committed { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed($REPORT_COLOR.reset)" }
+                return true
             }
             let pending = if $pushed.state == "pushed" or $pushed.state == "offline" { $commits } else { [] }
             let state = if ($remoteDiff != null) and not $remoteDiff.kept { "rewritten" } else { $pushed.state }

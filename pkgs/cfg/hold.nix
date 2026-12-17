@@ -77,12 +77,12 @@
             }
         }
         # Usage: cfg hold [. | <path> | <repo> | all | com | cur]
-        # No target: the repository of the current directory.
+        # No target: the repository of the current directory, this host's outside of them all.
         def "main hold" [target?: string, --no-lock] {
-            changeHold ($target | default ".") true --no-lock=$no_lock
+            changeHold ($target | default (currentRepo --single)) true --no-lock=$no_lock
         }
         def "main unhold" [target?: string, --no-lock] {
-            changeHold ($target | default ".") false --no-lock=$no_lock
+            changeHold ($target | default (currentRepo --single)) false --no-lock=$no_lock
         }
         # Usage: cfg hold-list — the held repositories. A command of its own, so that every word after
         # `cfg hold` stays a target and a repository may be named "list"

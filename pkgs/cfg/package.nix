@@ -6,7 +6,7 @@
 #   cfg commit [message] [--host (-h) <host|cur|com>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d)] — commit and push changes;
 #     --diff shows the changed lines with their line numbers, except the files of programs.cfg.diffIgnore
 #   cfg commit -m <message> <paths...> — commit and push only these files and directories
-#   cfg status [paths...] [--host (-h) <host|cur|com>] [--diff (-d)] [--full (-f)] — what is changed and not committed;
+#   cfg status [paths...] [--host (-h) <host|cur|com>] [--all (-a)] [--diff (-d)] [--full (-f)] — what is changed and not committed;
 #     --diff adds the changed lines (the three versions for a file with a conflict), --full lifts the limit on their number
 #   cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--help] — rename this or an earlier commit
 #     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order

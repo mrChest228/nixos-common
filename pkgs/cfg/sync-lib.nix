@@ -44,7 +44,10 @@
                     do $action $repo $branch
                 } catch { |e|
                     let detail = ($e.msg? | default $"($e)")
-                    if $quiet { reportProblem $"($repo)/($branch)" (cleanDiagnostic ($detail | lines | first)) --quiet }
+                    if $quiet { reportProblem $"($repo)/($branch)" (cleanDiagnostic ($detail | lines | first)) --quiet } else {
+                        printRepoHeading $repo
+                        printBranchHeading $branch
+                    }
                     syncEvidence $repo $branch $detail --quiet=$quiet
                     null
                 })

@@ -64,8 +64,9 @@
             open --raw $DIFF_IGNORE | lines | each { |line| $line | str trim } | where { |line| $line != "" and not ($line | str starts-with "#") }
         }
         # How much of one file's changes a report prints: a terminal and the journal are not for reading a whole
-        # file. Whatever is cut is counted, with the command that shows all of it.
-        const PATCH_LIMIT = { places: 5, rows: 40 }
+        # file. Whatever is cut is counted, with the command that shows all of it. `files`: how many files of a
+        # commit get their lines when nobody asked for them (a commit without a known signature).
+        const PATCH_LIMIT = { places: 5, rows: 40, files: 5 }
         # Git's patch text -> the changed lines by file path, as { number, text } rows: `number` is the line's
         # number in the new file ("" for a removed line), `text` starts with +, - or a space. Git's
         # "@@ -a,b +c,d @@" headers (b old lines from line a became d new lines from line c) only feed the
@@ -334,10 +335,12 @@
         # one row per file: status from --name-status, +added/-deleted lines from --numstat (same order; "-" for binary);
         # --mtime adds the worktree modification time (local commits only, fetched files carry the pull time);
         # --patch puts the file's changed lines under its row
-        def printCommitFiles [repo: string, hash: string, --mtime, --patch] {
+        def printCommitFiles [repo: string, hash: string, --mtime, --patch, --unasked] {
             let rows = (gitSafe $repo diff-tree --no-commit-id -r --name-status -M -C --root $hash | complete | get stdout | lines)
             let stats = (gitSafe $repo diff-tree --no-commit-id -r --numstat -M -C --root $hash | complete | get stdout | lines)
-            let hunks = if $patch { commitPatch $repo $hash } else { {} }
+            let all = if $patch { commitPatch $repo $hash } else { {} }
+            let hunks = if $unasked { $all | transpose path rows | take $PATCH_LIMIT.files | reduce --fold {} { |file, kept| $kept | insert $file.path $file.rows } } else { $all }
+            let silent = ($all | columns | length) - ($hunks | columns | length)
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
                 let letter = ($parts | first | str substring 0..0)
@@ -353,9 +356,10 @@
                 printFileLine $REPORT_INDENT.detail $letter $"($path)($counts)" $date
                 printHunkRows ($hunks | get -o $newPath | default []) $REPORT_INDENT.patch
             }
+            if $silent > 0 { print $"($REPORT_INDENT.detail)($REPORT_COLOR.darkGray)[the lines of ($silent) more files: git -C ($repo) show ($hash | str substring 0..7)]($REPORT_COLOR.reset)" }
         }
         # with lock changes a commit gets two blocks, "Inputs:" then "Files:", both at the file indent
-        def printCommitDetails [repo: string, hash: string, --mtime, --patch] {
+        def printCommitDetails [repo: string, hash: string, --mtime, --patch, --unasked] {
             let changes = (commitFlakeInputs $repo $hash).changes
             if ($changes | is-not-empty) {
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Inputs:($REPORT_COLOR.reset)"
@@ -363,7 +367,7 @@
                 print ""
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Files:($REPORT_COLOR.reset)"
             }
-            printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
+            printCommitFiles $repo $hash --mtime=$mtime --patch=$patch --unasked=$unasked
         }
         # A commit's message after who signed it: a known host in blue, UNSIGNED or UNKNOWN KEY in red. The name
         # comes from the signature. cfg also starts its messages with "HOST: " for the readers of GitHub: when that
@@ -385,7 +389,8 @@
             let mark = (changeMark (if $letter == "A" { "N" } else { $letter }))
             let signer = (commitSigners $repo [ $commit.hash ] | get -o $commit.hash)
             print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($commit.hash | str substring 0..7)($REPORT_COLOR.reset) (commitTitle $signer $commit.subject $mark.color)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
-            printCommitDetails $repo $commit.hash --mtime=$mtime --patch=($patch or ($signer != null and not $signer.known))
+            let untrusted = $signer != null and not $signer.known
+            printCommitDetails $repo $commit.hash --mtime=$mtime --patch=($patch or $untrusted) --unasked=($untrusted and not $patch)
         }
         # renamed (~) or only rehashed (no mark) commit, both yellow: historyDiff found the same tree under the new hash, so only the lock changes are listed
         def printRewrittenCommit [repo: string, letter: string, event: record] {
@@ -473,13 +478,13 @@
             let evidence = (revisionEvidence $repo $result.accepted $result.candidate)
             syncEvidence $repo $branch $"Rewrite from ($direction): ($reason)\n($evidence)" --quiet=$quiet --preview=$preview
         }
-        def printCatastrophe [repo: string, diff: record] {
+        def printCatastrophe [repo: string, diff: record, --asking] {
             let reason = match ($diff.reason? | default "") {
                 "narHash" => "CATASTROPHE: narHash changed for the same rev"
-                "signature" => "NOT TRUSTED: not signed by a known host; cfg sync in a terminal asks to accept"
+                "signature" => ("NOT TRUSTED: not signed by a known host" + (if $asking { "" } else { "; cfg sync in a terminal asks to accept" }))
                 _ => $"CATASTROPHE: ($diff.deleted | length) commits deleted"
             }
-            print -e $"($REPORT_INDENT.item)($REPORT_COLOR.redBold)($reason), branch skipped($REPORT_COLOR.reset)"
+            print -e $"($REPORT_INDENT.item)($REPORT_COLOR.redBold)($reason)(if $asking { "" } else { ", branch skipped" })($REPORT_COLOR.reset)"
             for commit in $diff.deleted {
                 printHistoryCommit $repo "D" $commit
             }
@@ -539,7 +544,7 @@
                 if $direction == "remote" {
                     printSectionHeading "remote"
                     printCatastrophe $repo $result.diff
-                    printLocalDiff $repo ($result.localFiles? | default []) []
+                    printLocalDiff $repo ($result.localFiles? | default []) ($result.pushed? | default []) $result.patched?
                 } else {
                     let remoteDiff = $result.remoteDiff? | default null
                     if $remoteDiff != null and not $remoteDiff.kept {

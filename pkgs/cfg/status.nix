@@ -1,7 +1,8 @@
 { vars }:
 ''
-        # Usage: cfg status [paths...] [--host (-h) <host|cur|com>] [--diff (-d)] [--full (-f)]
-        # What is changed and not committed, in every repository or under the given files and directories.
+        # Usage: cfg status [paths...] [--host (-h) <host|cur|com>] [--all (-a)] [--diff (-d)] [--full (-f)]
+        # What is changed and not committed: under the given files and directories, else in the repository of
+        # --host, else in the one the current directory is in, else in this host's. --all: in every repository.
         # --diff: the changed lines too, as cfg sync and cfg commit --diff print them; a file with a conflict
         # shows its three versions. --full: no limit on the lines of a file. Reads only: no lock, no network.
         # the branch being rebased has no HEAD of its own until the rebase ends
@@ -10,9 +11,9 @@
             if $branch != "" { return $branch }
             try { open --raw ([ (gitDirectory $repo) "rebase-merge" "head-name" ] | path join) | str trim | str replace "refs/heads/" "" } catch { "no branch" }
         }
-        def "main status" [...paths: string, --host(-h): string, --diff(-d), --full(-f)] {
+        def "main status" [...paths: string, --host(-h): string, --all(-a), --diff(-d), --full(-f)] {
             let picked = (pathSpecs $paths)
-            let repos = if ($paths | is-not-empty) { $picked | columns } else if ($host | is-not-empty) { [ (hostRepo $host) ] } else { configRepos }
+            let repos = if ($paths | is-not-empty) { $picked | columns } else if $all { configRepos } else { [ (currentRepo $host --single) ] }
             mut printed = false
             for repo in $repos {
                 let specs = ($picked | get -o $repo | default [])

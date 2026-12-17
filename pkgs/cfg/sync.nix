@@ -172,7 +172,13 @@
                 return { online: true, state: "conflict", branch: $branch, conflict: $conflict }
             })
             let sync = if $fetched.state? == "catastrophe" and not $quiet and (confirmRewrite $repo $branch $fetched.accepted $fetched.candidate) {
-                applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten --resolve
+                let applied = (applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten --resolve)
+                # Accepted by a human here: an empty commit of this host on top says so to every other host, which
+                # then takes the branch without a question of its own
+                if $fetched.diff.reason? == "signature" and (commitSigners $repo [ (gitOut $repo rev-parse HEAD) ] | values | any { |signer| not $signer.known }) {
+                    gitSafe $repo commit --quiet --allow-empty -m $"${vars.host}: accepted ($fetched.candidate | str substring 0..7)"
+                }
+                $applied
             } else {
                 $fetched
             }
