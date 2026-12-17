@@ -1,5 +1,4 @@
-# the units of cfg (sys/options/cfg.nix)
-{ config, lib, pkgs, vars, com, cur, ... }: lib.mkIf config.cfg.enable {
+{ config, lib, pkgs, vars, com, cur, ... }: lib.mkIf config.programs.cfg.enable {
     systemd = {
         services = {
             cfg-perms = {

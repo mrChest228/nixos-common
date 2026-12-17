@@ -51,10 +51,11 @@
             let date = if ($fullPath | path exists) {
                 try { ls -D $fullPath | get 0 | get modified | format date '%Y-%m-%d %H:%M:%S' } catch { "?" }
             } else { "?" }
-            { letter: $letter, path: ($displayPath | default $path), date: $date }
+            { letter: $letter, path: ($displayPath | default $path), name: $path, date: $date }
         }
-        def worktreeFiles [repo: string, --unstaged-only] {
-            let entries = (gitSafe $repo status --porcelain=v1 -z | complete | get stdout | split row (char nul) | where { |entry| $entry != "" })
+        # specs: only the changes under these paths of the repository
+        def worktreeFiles [repo: string, specs: list<string> = [], --unstaged-only] {
+            let entries = (gitSafe $repo status --porcelain=v1 -z -- ...$specs | complete | get stdout | split row (char nul) | where { |entry| $entry != "" })
             mut files = []
             mut i = 0
             loop {
@@ -64,7 +65,8 @@
                 let marks = { A: "A", M: "M", D: "D", R: "R", C: "C", T: "T", U: "U" }
                 let indexStatus = ($status | str substring 0..0)
                 let worktreeStatus = ($status | str substring 1..1)
-                let letter = [$indexStatus $worktreeStatus] | each { |mark| $marks | get --optional $mark } | where { |mark| $mark != null } | first | default "?"
+                # both letters set by a merge that stopped: the file holds a conflict
+                let letter = if $status in [ "DD" "AU" "UD" "UA" "DU" "AA" "UU" ] { "U" } else { [$indexStatus $worktreeStatus] | each { |mark| $marks | get --optional $mark } | where { |mark| $mark != null } | first | default "?" }
                 let path = ($line | str substring 3..)
                 let oldPath = if $letter in [ "R" "C" ] {
                     $i = $i + 1
@@ -77,35 +79,60 @@
             }
             $files
         }
-        def commitRepo [repo: string, message: string, --no-add] {
-            if not $no_add { gitSafe $repo add . }
-            let files = if $no_add { worktreeFiles $repo --unstaged-only } else { [] }
-            let staged = (gitSafe $repo diff --cached --name-only | complete | get stdout)
+        # the paths as given on a command line -> { repo: [ paths inside it ] }
+        def pathSpecs [paths: list<string>] {
+            $paths | reduce --fold {} { |path, found|
+                let full = ($path | path expand)
+                let repo = (repoFromPath $full)
+                if $repo == null { error make { msg: $"($path): not inside a config repository" } }
+                let root = ($repo | path expand)
+                $found | upsert $repo (($found | get -o $repo | default []) | append (if $full == $root { "." } else { $full | path relative-to $root }))
+            }
+        }
+        # specs: null commits every change; a list of paths inside the repository commits only them (none:
+        # nothing), whatever else is changed or staged
+        def commitRepo [repo: string, message: string, specs: any, --no-add] {
+            if $specs == [] { return { files: (worktreeFiles $repo), committed: false, hash: "" } }
+            let specs = ($specs | default [])
+            if ($specs | is-not-empty) {
+                let added = (gitSafe $repo add -- ...$specs | complete)
+                if $added.exit_code != 0 { error make { msg: $"($repo): ($added.stderr | str trim | str replace 'fatal: ' "")" } }
+            } else if not $no_add { gitSafe $repo add . }
+            let files = if $no_add and ($specs | is-empty) { worktreeFiles $repo --unstaged-only } else { [] }
+            let staged = (gitSafe $repo diff --cached --name-only -- ...$specs | complete | get stdout)
             let committed = not ($staged | is-empty)
             if $committed {
                 requireHostKey
-                silent { gitSafe $repo commit -m $message }
+                if ($specs | is-empty) { silent { gitSafe $repo commit -m $message } } else { silent { gitSafe $repo commit -m $message --only -- ...$specs } }
             }
-            { files: $files, committed: $committed, hash: (if $committed { gitOut $repo rev-parse HEAD } else { "" }) }
+            { files: (if ($specs | is-empty) { $files } else { worktreeFiles $repo }), committed: $committed, hash: (if $committed { gitOut $repo rev-parse HEAD } else { "" }) }
         }
         # --patch (cfg commit --diff): the report shows the changed lines of the commit made here under its files,
         # the same in a terminal, a tty and a pipe
-        def commitAndPush [repo: string, message: string, remoteDiff?: record, --no-add, --patch] {
-            let changes = (commitRepo $repo $message --no-add=$no_add)
+        # --local: the sync before the commit was stopped, so nothing is pushed
+        def commitAndPush [repo: string, message: string, remoteDiff?: record, --specs: any, --no-add, --patch, --local] {
+            let changes = (commitRepo $repo $message $specs --no-add=$no_add)
             let patched = if $patch { $changes.hash } else { "" }
             let branch = (repoBranch $repo)
-            if (repoHeld $repo) {
+            # the commit made here, kept here
+            let kept = { |reason: string|
                 if $changes.committed {
                     printRepoHeading $repo
                     printBranchHeading $branch
                     printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ]) $patched
                 }
-                warnHeld $repo
-                return true
+                if $reason == "held" { warnHeld $repo } else { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed; cfg sync merges with remote($REPORT_COLOR.reset)" }
+                true
             }
+            if $local { return (do $kept "stopped") }
+            if (repoHeld $repo) { return (do $kept "held") }
             let tips = (currentTips $repo $branch)
             let commits = (commitsToPush $repo $tips.remote $tips.local)
-            let pushed = (repoPush $repo --report --tips $tips --expected-branch $branch)
+            # remote moved since the sync and what it has does not fit: the commit stays here
+            let pushed = (try { repoPush $repo --report --tips $tips --expected-branch $branch } catch { |e|
+                if not (printSyncStop $repo $e) { error make { msg: ($e.msg? | default $"($e)") } }
+                return (do $kept "stopped")
+            })
             if $pushed.state == "catastrophe" {
                 let result = (($pushed | upsert localFiles $changes.files) | upsert remoteDiff $remoteDiff)
                 if (branchHasReport $result) { printRepoHeading $repo }

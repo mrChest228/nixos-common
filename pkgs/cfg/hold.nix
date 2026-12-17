@@ -15,18 +15,32 @@
         def warnHeld [repo: string] {
             print -e $"($REPORT_COLOR.yellowBold)($repo): repo on hold by ((holdNote $repo).by), not pushed($REPORT_COLOR.reset)"
         }
-        def syncBeforeLocalChange [repo: string, --pause] {
+        # What stops a sync without being a fault: a conflict with remote, or remote changes to files edited
+        # here. Shown as a report; true when the error was one of them.
+        def printSyncStop [repo: string, error: record] {
+            let text = ($error.msg? | default $"($error)")
+            let conflict = (conflictOf $text)
+            if $conflict != null {
+                printRepoHeading $repo
+                printBranchHeading (repoBranch $repo)
+                printConflict $repo $conflict
+            } else if ($text | str contains "uncommitted changes here") {
+                print -e $"($REPORT_COLOR.yellowBold)($text)($REPORT_COLOR.reset)"
+            } else {
+                return false
+            }
+            true
+        }
+        # --local: such a stop does not stop the caller, which goes on without the remote, as on a held repository
+        def syncBeforeLocalChange [repo: string, --pause, --local] {
             if (repoHeld $repo) {
                 checkRepoState $repo | ignore
                 return { online: false }
             }
             try { repoSync $repo --pause=$pause } catch { |e|
-                let conflict = (conflictOf ($e.msg? | default ""))
-                if $conflict == null { error make { msg: ($e.msg? | default $"($e)") } }
-                printRepoHeading $repo
-                printBranchHeading (repoBranch $repo)
-                printConflict $repo $conflict
-                exit 1
+                if not (printSyncStop $repo $e) { error make { msg: ($e.msg? | default $"($e)") } }
+                if not $local { exit 1 }
+                { online: false, blocked: true }
             }
         }
         def holdTargets [target: string] {

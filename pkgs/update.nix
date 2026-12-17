@@ -1,6 +1,6 @@
 # update — updates flake inputs and creates a bootable system generation
 # Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
-# Installed and wired (sudo rule) by sys/options/cfg.nix (cfg.update.enable); calls cfg commit and gen clean.
+# Installed and wired (sudo rule) by sys/config/packages+security.nix (programs.cfg.update.enable); calls cfg commit and gen clean.
 # Usage: update [message?] [--no-add (-n)]
 # Examples:
 #   update

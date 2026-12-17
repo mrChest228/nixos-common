@@ -125,8 +125,22 @@
             }
             { upstream: $renamed.newHash, onto: $onto }
         }
-        def applyRepoSync [repo: string, gitDir: string, branch: string, accepted: any, candidate: string, diff: any, --rewritten] {
+        # files changed both by the uncommitted work here and by what arrives: the stash made around a rebase
+        # could not be put back over them without a conflict
+        def dirtyOverlap [repo: string, candidate: string] {
+            let dirty = (gitSafe $repo --no-optional-locks status --porcelain=v1 --no-renames -z | complete | get stdout | split row (char nul) | where { |entry| $entry != "" } | each { |entry| $entry | str substring 3.. })
+            if ($dirty | is-empty) { return [] }
+            let arriving = (gitSafe $repo -c core.quotePath=false diff --name-only --no-renames -z $"HEAD...($candidate)" | complete | get stdout | split row (char nul))
+            $dirty | where { |path| $path in $arriving }
+        }
+        # --resolve (a manual cfg sync): a conflict is left in the worktree to be resolved by hand. Without it
+        # (the service, commit, rename) a conflict is only reported and the repository stays as it was.
+        def applyRepoSync [repo: string, gitDir: string, branch: string, accepted: any, candidate: string, diff: any, --rewritten, --resolve] {
             let local = (gitOut $repo rev-parse HEAD)
+            let overlap = (dirtyOverlap $repo $candidate)
+            if ($overlap | is-not-empty) and not $resolve {
+                error make { msg: $"($repo): remote changed files that have uncommitted changes here \(($overlap | str join ', ')\); nothing taken. Commit them, or run cfg sync to merge by hand" }
+            }
             let rename = if $accepted != null and $accepted != $candidate and $local != $accepted and (gitSafe $repo merge-base --is-ancestor $accepted $local | complete | get exit_code) == 1 {
                 renameReplayBase $repo $accepted $candidate (historyDiff $repo $accepted $local)
             } else { null }
@@ -148,21 +162,22 @@
                 let unmerged = (gitOut $repo -c core.quotePath=false diff --name-only --diff-filter=U)
                 let reached = (gitOut $repo rev-parse HEAD)  # what the stopped commit was being put on
                 let patch = (gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --cc --diff-filter=U -- | complete | diagnosticOutput $in)
+                let conflict = if $stopped == "" { null } else { mergeConflict $repo $reached $stopped --base $"($stopped)^" }
+                if $resolve and $rename == null and $conflict != null { conflictError $repo ($conflict | upsert remote $candidate | upsert kept true) }
                 let abort = if ([$gitDir "rebase-merge"] | path join | path exists) or ([$gitDir "rebase-apply"] | path join | path exists) {
                     let result = (gitSafe $repo rebase --abort | complete)
                     if $result.exit_code == 0 { "Rebase aborted; local branch retained" } else { $"Rebase abort failed; inspect manually: ($result.stderr)" }
                 } else { "No rebase to abort" }
-                if $stopped != "" and ($abort | str starts-with "Rebase aborted") {
-                    let conflict = (mergeConflict $repo $reached $stopped --base $"($stopped)^")
-                    if $conflict != null { conflictError $repo ($conflict | upsert remote $candidate) }
-                }
+                if $conflict != null and ($abort | str starts-with "Rebase aborted") { conflictError $repo ($conflict | upsert remote $candidate) }
                 let evidence = (revisionEvidence $repo $candidate $local)
                 error make { msg: $"($repo): rebase failed\n($abort); REBASE_HEAD=($stopped)\n($rebase.stdout)($rebase.stderr)\nUnmerged paths:\n($unmerged)\nConflict patch before abort:\n($patch)\n($evidence)" }
             }
             if $rename != null { gitSafe $repo update-ref $tracking $candidate $accepted }
             # --autostash keeps the stash entry (and drops the changes from the worktree) when it can't re-apply cleanly
             let stashes = (gitOut $repo stash list '--format=%gd %H %cI %s')
-            if (($stashes | lines | length) > $stashCount) or ($rebase.stderr | str contains "safe in the stash") { error make { msg: $"($repo): local changes were kept in the stash, apply it manually\n($stashes | lines | first)\n($rebase.stderr)" } }
+            if (($stashes | lines | length) > $stashCount) or ($rebase.stderr | str contains "safe in the stash") {
+                error make { msg: $"($repo): the uncommitted changes do not fit on what arrived \(($overlap | str join ', ')\). Git left its conflict markers in those files and a full copy in the stash: edit the files, git add them, then git stash drop. cfg status --diff shows what is left" }
+            }
             { online: true, state: (if $rewritten { "rewritten" } else { "updated" }), branch: $branch, diff: $diff, candidate: $candidate }
         }
         # true when the repo fetched less than `span` ago (FETCH_HEAD mtime); rate limit for commit and the service
@@ -171,11 +186,11 @@
             ($fetchHead | path exists) and (((date now) - (ls -D $fetchHead | get 0 | get modified)) < $span)
         }
         # Fetch the candidate and return rewrites for the caller to handle.
-        def repoSync [repo: string, --pause] {
+        def repoSync [repo: string, --pause, --resolve] {
             let gitDir = (checkRepoState $repo)
             let branch = (repoBranch $repo)
-            # fetched a moment ago and nothing of origin's is missing here (after a conflict something is): no new sync
-            if $pause and (fetchedWithin $gitDir 3min) and (gitSafe $repo merge-base --is-ancestor $"origin/($branch)" HEAD | complete | get exit_code) == 0 { return { online: true } }
+            # fetched a moment ago and nothing fetched is missing here (after a conflict or a refusal something is): no new sync
+            if $pause and (fetchedWithin $gitDir 3min) and ([ $"origin/($branch)" origin/candidate ] | all { |ref| (gitSafe $repo merge-base --is-ancestor $ref HEAD | complete | get exit_code) == 0 }) { return { online: true } }
             # --refmap keeps the fetched candidate separate from configured origin refspecs.
             let fetch = (fetchCandidate $repo $branch)
             if not $fetch.online { return $fetch }
@@ -194,7 +209,7 @@
             }
             let diff = if $accepted == null { null } else { historyDiff $repo $accepted $candidate --incoming }
             if $accepted != null and not $diff.kept { return ((catastropheResult "remote" $branch $diff $accepted $candidate (worktreeFiles $repo)) | upsert gitDir $gitDir) }
-            applyRepoSync $repo $gitDir $branch $accepted $candidate $diff
+            applyRepoSync $repo $gitDir $branch $accepted $candidate $diff --resolve=$resolve
         }
         # Push with a lease; sync and retry once after a rejection.
         def repoPush [repo: string, --no-retry, --report, --on-rewrite: closure, --tips: record, --expected-branch: string] {
@@ -208,7 +223,7 @@
             let diff = $pushState.diff
             if $pushState.catastrophe {
                 if $report { return (catastropheResult "local" $branch $diff $remote $local (worktreeFiles $repo)) }
-                error make { msg: $"($repo): ($branch): local branch changed or dropped commits that are on origin, not pushed" }
+                error make { msg: $"($repo): ($branch): local branch changed or dropped commits that are on remote, not pushed" }
             }
             if not $report { gitSafe $repo --no-pager log -1 --oneline '--format=%C(magenta)%h%C(auto)%d %s' }
             let start = (date now)
@@ -235,7 +250,7 @@
                 let diff = $pushState.diff
                 if $pushState.catastrophe {
                     if $report { return (catastropheResult "local" $branch $diff $remote $local (worktreeFiles $repo)) }
-                    error make { msg: $"($repo): ($branch): local branch changed or dropped commits that are on origin, not pushed" }
+                    error make { msg: $"($repo): ($branch): local branch changed or dropped commits that are on remote, not pushed" }
                 }
                 $pushed = (pushCandidate $repo $branch $local $remote)
                 if $pushed.state == "offline" { return (if $report { $pushed | upsert branch $branch } else { false }) }

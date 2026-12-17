@@ -302,8 +302,8 @@
             }
         }
         # true when the notice is due: `first` after its subject was first seen (or after --since), then once
-        # per `every`. `subject` is the part of the text that does not change; a new subject starts over.
-        def noticeDue [key: string, subject: string, first: duration, every: duration, --since: datetime] {
+        # per `every` (null: never again). `subject` is the part of the text that does not change; a new subject starts over.
+        def noticeDue [key: string, subject: string, first: duration, every: any, --since: datetime] {
             let file = (noticePath $key)
             let now = (date now)
             let saved = (try { open --raw $file | from json } catch { null })
@@ -313,7 +313,7 @@
             let due = if $state.last == null {
                 ($now - ($state.since | into datetime)) >= $first
             } else {
-                ($now - ($state.last | into datetime)) >= $every
+                $every != null and ($now - ($state.last | into datetime)) >= $every
             }
             if $due or $saved != $state {
                 ^${bin.mkdir} -p -m 0700 -- $NOTICE_DIR
@@ -330,7 +330,7 @@
                 } catch { }
             }
         }
-        def notice [key: string, text: string, first: duration, every: duration, --subject: string, --since: datetime, --urgency: string = "critical", --journal-only] {
+        def notice [key: string, text: string, first: duration, every: any, --subject: string, --since: datetime, --urgency: string = "critical", --journal-only] {
             if not (noticeDue $key ($subject | default $text) $first $every --since=$since) { return }
             ^${bin.logger} -t nixos-config -- $"($text) [by ($env.SUDO_USER? | default "root")]"
             if not $journal_only { notifyUsers $text --urgency=$urgency }

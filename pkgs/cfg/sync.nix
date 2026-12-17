@@ -82,16 +82,18 @@
                 }
             } catch { false }
         }
+        const HOLD_REMINDER = 1hr
         def syncHeld [repo: string, --quiet] {
             let marker = (holdPath $repo)
             let note = (open --raw $marker | str trim | split row " ")
             let since = (try { $note | get 1 | into datetime } catch { ls -D $marker | get 0.modified })
             if $quiet {
-                # files changed within the last 10 minutes: the holder is at work and needs no reminder
+                # one reminder, once the hold is an hour old and no file has changed for an hour: the holder is
+                # not at work and may have forgotten it. Never repeated.
                 let changed = (lastDirtyChange $repo (gitDirectory $repo))
-                if $changed != null and ((date now) - $changed) < $DIRTY_QUIET { return { ok: true, printed: false, skipped: true } }
+                if $changed != null and ((date now) - $changed) < $HOLD_REMINDER { return { ok: true, printed: false, skipped: true } }
                 let age = ((date now) - $since | format duration hr | str replace --regex '\.\d+' "")
-                notice $"($repo | path basename).hold" $"($repo): on hold for ($age) \(by ($note.0)\); cfg unhold resumes sync" 1hr 30min --subject $"hold ($note | str join ' ')" --since=$since --urgency normal
+                notice $"($repo | path basename).hold" $"($repo): on hold for ($age) \(by ($note.0)\); cfg unhold resumes sync" $HOLD_REMINDER null --subject $"hold ($note | str join ' ')" --since=$since --urgency normal
                 { ok: true, printed: false, skipped: true }
             } else {
                 syncSkip $repo $"on hold by ($note.0) since ($since | format date '%Y-%m-%d %H:%M'); cfg unhold resumes sync"
@@ -161,15 +163,16 @@
             if $batch.ok { clearErrorNotices $repo }
             { ok: $batch.ok, printed: $printed, skipped: false }
         }
-        # the checked-out branch: rebase the worktree (autostash), then push; --quiet never accepts rewrites
+        # the checked-out branch: rebase the worktree (autostash), then push; --quiet never accepts rewrites and
+        # never leaves a conflict in the files
         def syncCurrentBranch [repo: string, branch: string, --quiet] {
-            let fetched = (try { repoSync $repo } catch { |e|
+            let fetched = (try { repoSync $repo --resolve=(not $quiet) } catch { |e|
                 let conflict = (conflictOf ($e.msg? | default ""))
                 if $conflict == null { error make { msg: ($e.msg? | default $"($e)") } }
                 return { online: true, state: "conflict", branch: $branch, conflict: $conflict }
             })
             let sync = if $fetched.state? == "catastrophe" and not $quiet and (confirmRewrite $repo $branch $fetched.accepted $fetched.candidate) {
-                applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten
+                applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten --resolve
             } else {
                 $fetched
             }

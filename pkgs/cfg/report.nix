@@ -56,30 +56,34 @@
             }
         }
         # Files whose lines are never shown: one glob per line in DIFF_IGNORE, a store file of the running
-        # generation (the NixOS option cfg.diffIgnore), read only when lines are about to be printed.
+        # generation (the NixOS option programs.cfg.diffIgnore), read only when lines are about to be printed.
         # Lock files have their own Inputs block, secrets are ciphertext.
         const DIFF_IGNORE = "/run/current-system/sw/share/cfg/diff-ignore"
         def diffIgnored [] {
             if not ($DIFF_IGNORE | path exists) { return [ "flake.lock" ] }
             open --raw $DIFF_IGNORE | lines | each { |line| $line | str trim } | where { |line| $line != "" and not ($line | str starts-with "#") }
         }
-        # The changed lines of a commit by file path, as { number, text } rows: `number` is the line's number in
-        # the new file ("" for a removed line), `text` starts with +, - or a space. Git's "@@ -a,b +c,d @@" hunk
-        # headers (b old lines from line a became d new lines from line c) only feed the numbering; a row of
-        # "..." stands between hunks. A file's block is cut after 60 rows.
-        def commitHunks [repo: string, hash: string] {
-            let excluded = (diffIgnored | each { |glob| $":\(exclude,glob\)**/($glob)" })
-            let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...$excluded | complete | get stdout)
+        # How much of one file's changes a report prints: a terminal and the journal are not for reading a whole
+        # file. Whatever is cut is counted, with the command that shows all of it.
+        const PATCH_LIMIT = { places: 5, rows: 40 }
+        # Git's patch text -> the changed lines by file path, as { number, text } rows: `number` is the line's
+        # number in the new file ("" for a removed line), `text` starts with +, - or a space. Git's
+        # "@@ -a,b +c,d @@" headers (b old lines from line a became d new lines from line c) only feed the
+        # numbering; a row of "..." stands between two places. `everything`: the command that prints a file
+        # in full, the path is added to it. --full: no limits.
+        def patchRows [patch: string, everything: string, --full] {
             $patch | split row --regex '(?m)^diff --git ' | skip 1 | reduce --fold {} { |block, files|
                 let lines = ($block | lines | skip 1)
                 let path = ($lines | where { |line| $line =~ '^(\+\+\+ b/|--- a/|rename to )' } | last 1 | each { |line| $line | str replace --regex '^(\+\+\+ b/|--- a/|rename to )' "" } | get -o 0)
                 let start = ($lines | enumerate | where { |line| ($line.item | str starts-with "@@") or ($line.item | str starts-with "Binary files") } | get -o 0.index)
                 if $path == null or $start == null { return $files }
+                mut places = []
                 mut rows = []
                 mut number = 0
                 for line in ($lines | skip $start) {
                     if ($line | str starts-with "@@") {
-                        if ($rows | is-not-empty) { $rows = ($rows | append { number: "", text: "..." }) }
+                        if ($rows | is-not-empty) { $places = ($places | append [ $rows ]) }
+                        $rows = []
                         $number = ($line | parse --regex '^@@ -\S+ \+(?<start>\d+)' | get 0.start | into int)
                     } else if ($line | str starts-with "-") {
                         $rows = ($rows | append { number: "", text: $line })
@@ -90,20 +94,41 @@
                         $number += 1
                     }
                 }
-                let rows = if ($rows | length) > 60 { $rows | take 60 | append { number: "", text: $"[(($rows | length) - 60) more lines: git show ($hash | str substring 0..7)]" } } else { $rows }
-                $files | upsert $path $rows
+                if ($rows | is-not-empty) { $places = ($places | append [ $rows ]) }
+                let hidden = if $full { 0 } else { [ 0 (($places | length) - $PATCH_LIMIT.places) ] | math max }
+                let shown = ($places | take (($places | length) - $hidden) | enumerate | each { |place|
+                    let over = if $full { 0 } else { [ 0 (($place.item | length) - $PATCH_LIMIT.rows) ] | math max }
+                    { over: $over, rows: ((if $place.index > 0 { [ { number: "", text: "..." } ] } else { [] })
+                        ++ ($place.item | take (($place.item | length) - $over))
+                        ++ (if $over > 0 { [ { number: "", text: $"[($over) more lines]" } ] } else { [] })) }
+                })
+                let cut = $hidden > 0 or ($shown | any { |place| $place.over > 0 })
+                $files | upsert $path (($shown | each { |place| $place.rows } | flatten)
+                    ++ (if $hidden > 0 { [ { number: "", text: $"[($hidden) more places]" } ] } else { [] })
+                    ++ (if $cut { [ { number: "", text: $"[all of it: ($everything) ($path)]" } ] } else { [] }))
             }
         }
-        # A line as words: a run of letters and digits, a run of spaces, or any other single character.
-        # Differences are marked in whole words, never inside one.
-        def words [line: string] {
-            $line | parse --regex '(?<word>[\p{L}\p{N}_]+|\s+|.)' | get word
+        def diffExcluded [] {
+            diffIgnored | each { |glob| $":\(exclude,glob\)**/($glob)" }
         }
-        # `text` with only the words that differ from `other` in `color`: what the two lines share at the start
-        # and at the end stays plain
+        def commitPatch [repo: string, hash: string] {
+            let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...(diffExcluded) | complete | get stdout)
+            patchRows $patch $"git show ($hash | str substring 0..7) --"
+        }
+        # the uncommitted changes under `specs` (paths inside the repository; none: all of it), new files included
+        def worktreePatch [repo: string, specs: list<string>, --full] {
+            let scope = (if ($specs | is-empty) { [ "." ] } else { $specs }) ++ (diffExcluded)
+            let tracked = (gitSafe $repo -c core.quotePath=false --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout)
+            let added = (gitSafe $repo -c core.quotePath=false ls-files --others --exclude-standard -z -- ...$scope | complete | get stdout | split row (char nul) | where { |path| $path != "" } | each { |path|
+                gitSafe $repo -c core.quotePath=false --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout
+            } | str join)
+            patchRows ($tracked + $added) "cfg status --diff --full" --full=$full
+        }
+        # `text` with only what differs from `other` in `color`: the characters the two lines share at the start
+        # and at the end stay plain
         def markDifference [text: string, other: string, color: string] {
-            let a = (words $text)
-            let b = (words $other)
+            let a = ($text | split chars)
+            let b = ($other | split chars)
             let most = ([ ($a | length) ($b | length) ] | math min)
             mut head = 0
             while $head < $most and ($a | get $head) == ($b | get $head) { $head += 1 }
@@ -136,7 +161,8 @@
             $pairs
         }
         # a changed line is coloured only where it differs from the line it replaces; a new or removed line, whole
-        def printHunkRows [rows: list<record>] {
+        # `indent`: where the rows start; every report puts them 3 columns deeper than the file they belong to
+        def printHunkRows [rows: list<record>, indent: string] {
             let width = ($rows | each { |row| $row.number | str length } | append 1 | math max)
             let pairs = (replacedRows $rows)
             for entry in ($rows | enumerate) {
@@ -146,100 +172,154 @@
                 let shown = if $other == null { $"($color)($text)($REPORT_COLOR.reset)" } else {
                     $"($color)($text | str substring 0..0)($REPORT_COLOR.reset)(markDifference ($text | str substring 1..) (cleanDiagnostic $other | str substring 1..) $color)"
                 }
-                print $"($REPORT_INDENT.patch)($REPORT_COLOR.darkGray)($entry.item.number | fill --alignment right --width $width)($REPORT_COLOR.reset) ($shown)"
+                print $"($indent)($REPORT_COLOR.darkGray)($entry.item.number | fill --alignment right --width $width)($REPORT_COLOR.reset) ($shown)"
             }
         }
-        # A merged file with Git's conflict markers (diff3 style) -> { blocks, remotePath, localPath }.
-        # A block: the line where it starts in remote's version and the lines of the three versions.
+        # A merged file with Git's conflict markers (diff3 style) -> { rows, remotePath, localPath }.
+        # rows, in the order they are printed: { kind: "block", before, remote, local } with the lines of the
+        # three versions, { kind: "plain", text } for the two unchanged lines around a block, { kind: "gap" }
+        # for what is left out. A block and a plain row carry their line numbers in remote's and in the local file.
         # Git adds ":path" to a marker when the file is named differently on the two sides.
         def conflictBlocks [text: string] {
-            mut blocks = []
+            mut all = []
             mut remotePath = ""
             mut localPath = ""
             mut side = ""
-            mut number = 1
+            mut numbers = { remote: 1, local: 1 }
             mut block = {}
             for line in ($text | lines) {
                 if ($line | str starts-with "<<<<<<< ") {
-                    $block = { line: $number, before: [], remote: [], local: [] }
+                    $block = { kind: "block", numbers: $numbers, before: [], remote: [], local: [] }
                     $side = "remote"
-                    $remotePath = ($line | parse --regex '^<<<<<<< [0-9a-f]+:(?<path>.+)$' | get -o 0.path | default "")
+                    $remotePath = ($line | parse --regex '^<<<<<<< [^:]+:(?<path>.+)$' | get -o 0.path | default "")
                 } else if $side != "" and ($line | str starts-with "|||||||") {
                     $side = "before"
                 } else if $side != "" and $line == "=======" {
                     $side = "local"
                 } else if $side != "" and ($line | str starts-with ">>>>>>> ") {
-                    $blocks = ($blocks | append $block)
+                    $all = ($all | append $block)
                     $side = ""
-                    $localPath = ($line | parse --regex '^>>>>>>> [0-9a-f]+:(?<path>.+)$' | get -o 0.path | default "")
+                    $localPath = ($line | parse --regex '^>>>>>>> [^:]+:(?<path>.+)$' | get -o 0.path | default "")
                 } else if $side == "" {
-                    $number += 1
+                    $all = ($all | append { kind: "plain", numbers: $numbers, text: $line })
+                    $numbers = { remote: ($numbers.remote + 1), local: ($numbers.local + 1) }
                 } else {
                     $block = ($block | upsert $side (($block | get $side) | append $line))
-                    if $side == "remote" { $number += 1 }
+                    if $side != "before" { $numbers = ($numbers | upsert $side (($numbers | get $side) + 1)) }
                 }
             }
-            { blocks: $blocks, remotePath: $remotePath, localPath: $localPath }
+            let all = $all
+            let near = ($all | enumerate | where { |row| $row.item.kind == "block" } | each { |row| seq ($row.index - 2) ($row.index + 2) } | flatten)
+            mut rows = []
+            mut skipped = false
+            for row in ($all | enumerate) {
+                if $row.index in $near {
+                    if $skipped and ($rows | is-not-empty) { $rows = ($rows | append { kind: "gap" }) }
+                    $rows = ($rows | append $row.item)
+                    $skipped = false
+                } else { $skipped = true }
+            }
+            { rows: $rows, remotePath: $remotePath, localPath: $localPath }
         }
         # What stops `local` from being replayed on `remote`, from a merge made in memory (nothing in the
         # repository changes); null when they merge cleanly. --base: the commit both are compared with, when it
         # is not their common ancestor (one commit of a rebase: its parent).
-        # A file is listed with the sides that have it: 1 = before, 2 = remote, 3 = local.
+        # A file is listed with the sides that have it (1 = before, 2 = remote, 3 = local) and with what Git
+        # says of it; a file renamed differently on the two sides is one entry under its old name.
         def mergeConflict [repo: string, remote: string, local: string, --base: string] {
             let baseArgs = if $base == null { [] } else { [ $"--merge-base=($base)" ] }
-            let merge = (gitSafe $repo -c merge.conflictStyle=diff3 merge-tree --write-tree --no-messages -z ...$baseArgs $remote $local | complete)
+            let merge = (gitSafe $repo -c merge.conflictStyle=diff3 merge-tree --write-tree -z ...$baseArgs $remote $local | complete)
             if $merge.exit_code != 1 { return null }
-            let entries = ($merge.stdout | split row (char nul) | where { |entry| $entry != "" })
-            let stages = ($entries | skip 1 | each { |entry|
-                let fields = ($entry | split row (char tab))
-                { path: $fields.1, side: ($fields.0 | split row " " | get 2) }
+            let fields = ($merge.stdout | split row (char nul))
+            let end = ($fields | enumerate | where { |field| $field.index > 0 and $field.item == "" } | get -o 0.index | default ($fields | length))
+            let stages = ($fields | take $end | skip 1 | each { |entry|
+                let parts = ($entry | split row (char tab))
+                { path: $parts.1, side: ($parts.0 | split row " " | get 2) }
             })
-            let files = ($stages | get path | uniq | each { |path|
+            # after the files: <number of paths> <paths> <type> <sentence>, for every remark of Git
+            mut remarks = []
+            mut at = $end + 1
+            while $at < ($fields | length) and ($fields | get $at) != "" {
+                let count = ($fields | get $at | into int)
+                $remarks = ($remarks | append { paths: ($fields | skip ($at + 1) | take $count), type: ($fields | get ($at + $count + 1)), text: ($fields | get ($at + $count + 2) | str trim) })
+                $at += $count + 3
+            }
+            let remarks = ($remarks | where { |remark| $remark.type | str starts-with "CONFLICT" })
+            let twice = ($remarks | where type == "CONFLICT (rename/rename)")
+            let files = ($stages | get path | uniq | where { |path| $twice | all { |remark| $path not-in ($remark.paths | skip 1) } } | each { |path|
                 let sides = ($stages | where path == $path | get side)
-                let text = if "2" in $sides and "3" in $sides { gitSafe $repo cat-file blob $"($entries.0):($path)" | complete | get stdout } else { "" }
-                { path: $path, sides: $sides } | merge (conflictBlocks $text)
+                let names = ($twice | where { |remark| $remark.paths.0 == $path } | get -o 0.paths)
+                let text = if "2" in $sides and "3" in $sides { gitSafe $repo cat-file blob $"($fields.0):($path)" | complete | get stdout } else { "" }
+                { path: $path, sides: $sides, remoteName: ($names | get -o 1 | default ""), localName: ($names | get -o 2 | default ""), remark: ($remarks | where { |remark| $path in $remark.paths } | get -o 0.text | default "") } | merge (conflictBlocks $text)
             })
             { files: $files, remote: $remote, local: $local }
         }
-        # conflict: the record of mergeConflict; remote and local name the commits shown as the two sides
-        def printConflict [repo: string, conflict: record] {
-            let sides = [ [name color]; [before $REPORT_COLOR.reset] [remote $REPORT_COLOR.cyan] [local $REPORT_COLOR.yellow] ]
-            print $"($REPORT_INDENT.section)($REPORT_COLOR.redBold)(glyph "✗" "x") conflict($REPORT_COLOR.reset)"
-            for side in ($sides | skip 1) {
-                let commit = (historyCommits $repo [ ($conflict | get $side.name) ] | get 0)
-                print $"($REPORT_INDENT.item)($side.color)($side.name | fill --width 6)($REPORT_COLOR.reset)  ($REPORT_COLOR.magenta)($commit.hash | str substring 0..7)($REPORT_COLOR.reset) (commitTitle (commitSigners $repo [ $commit.hash ] | get -o $commit.hash) $commit.subject $REPORT_COLOR.reset)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
-            }
-            for file in $conflict.files {
-                # the same file under two names: the side that kept the old name is the one that did not rename
-                let renamed = if $file.remotePath not-in [ "" $file.path ] { $"($file.remotePath) -> ($file.path)" } else if $file.localPath not-in [ "" $file.path ] { $"($file.localPath) -> ($file.path)" } else { $file.path }
-                let note = if $file.remotePath not-in [ "" $file.path ] { "renamed locally" } else if $file.localPath not-in [ "" $file.path ] { "renamed on remote" } else {
-                    match ($file.sides | str join) {
-                        "123" => (if ($file.blocks | is-empty) { "changed on both sides, not text" } else { "" })
-                        "23" => "added on both sides"
-                        "12" => "changed on remote, deleted locally"
-                        "13" => "deleted on remote, changed locally"
-                        "1" => "renamed differently on the two sides"
-                        "2" => "the name on remote"
-                        "3" => "the local name"
-                        _ => ""
-                    }
+        const CONFLICT_SIDES = [ [name color]; [before (ansi --escape '0m')] [remote (ansi --escape '33m')] [local (ansi --escape '32m')] ]
+        # what each side did to a file, in a few words
+        def conflictActions [file: record] {
+            let actions = if $file.remoteName != "" {
+                [ $"renamed -> ($file.remoteName)" $"renamed -> ($file.localName)" ]
+            } else if $file.remotePath not-in [ "" $file.path ] {
+                [ "edited" "renamed, edited" ]
+            } else if $file.localPath not-in [ "" $file.path ] {
+                [ "renamed, edited" "edited" ]
+            } else {
+                match ($file.sides | str join) {
+                    "123" => [ "edited" (if ($file.rows | is-empty) { "edited, and Git cannot merge it" } else { "edited" }) ]
+                    "23" => [ "added" "added" ]
+                    "12" => [ "edited" "deleted" ]
+                    "13" => [ "deleted" "edited" ]
+                    _ => []
                 }
-                printFileLine $REPORT_INDENT.detail "U" $renamed "" --note $note
-                let width = ($file.blocks | each { |block| $block.line | into string | str length } | append 1 | math max)
-                for block in ($file.blocks | enumerate) {
-                    if $block.index > 0 { print $"($REPORT_INDENT.patch)($REPORT_COLOR.darkGray)...($REPORT_COLOR.reset)" }
-                    for side in $sides {
-                        let lines = ($block.item | get $side.name)
+            }
+            if ($actions | is-empty) { return ($file.remark | str replace --regex '^CONFLICT \([^)]*\): ' "") }
+            $"($CONFLICT_SIDES.1.color)remote:($REPORT_COLOR.reset) ($actions.0)  ($CONFLICT_SIDES.2.color)local:($REPORT_COLOR.reset) ($actions.1)"
+        }
+        # Rows of conflictBlocks. Two numbers before every line, remote's and the local one, each in the colour
+        # of its side; "-" where that version has no such line.
+        def printConflictRows [rows: list<record>, indent: string] {
+            let width = ($rows | where kind != "gap" | each { |row| [ $row.numbers.remote $row.numbers.local ] } | flatten | append 1 | math max | into string | str length)
+            let cell = { |number: any, color: string|
+                if $number == null { $"($REPORT_COLOR.darkGray)('-' | fill --alignment right --width $width)($REPORT_COLOR.reset)" } else { $"($color)($number | fill --alignment right --width $width)($REPORT_COLOR.reset)" }
+            }
+            for row in $rows {
+                if $row.kind == "gap" {
+                    print $"($indent)($REPORT_COLOR.darkGray)...($REPORT_COLOR.reset)"
+                } else if $row.kind == "plain" {
+                    print $"($indent)(do $cell $row.numbers.remote $CONFLICT_SIDES.1.color) (do $cell $row.numbers.local $CONFLICT_SIDES.2.color)        (cleanDiagnostic $row.text)"
+                } else {
+                    for side in $CONFLICT_SIDES {
+                        let lines = ($row | get $side.name)
                         # a line is compared with the one it replaced when the block kept its number of lines
-                        let paired = $side.name != "before" and ($lines | length) == ($block.item.before | length)
+                        let paired = $side.name != "before" and ($lines | length) == ($row.before | length)
                         for line in ($lines | enumerate) {
-                            let number = if $side.name == "remote" { $block.item.line + $line.index | into string } else { "" }
+                            let remote = if $side.name == "remote" { $row.numbers.remote + $line.index } else { null }
+                            let local = if $side.name == "local" { $row.numbers.local + $line.index } else { null }
                             let text = (cleanDiagnostic $line.item)
-                            let shown = if $paired { markDifference $text (cleanDiagnostic ($block.item.before | get $line.index)) $side.color } else { $"($side.color)($text)($REPORT_COLOR.reset)" }
-                            print $"($REPORT_INDENT.patch)($REPORT_COLOR.darkGray)($number | fill --alignment right --width $width)($REPORT_COLOR.reset) ($side.color)($side.name | fill --width 6)($REPORT_COLOR.reset) ($shown)"
+                            let shown = if $paired { markDifference $text (cleanDiagnostic ($row.before | get $line.index)) $side.color } else { $"($side.color)($text)($REPORT_COLOR.reset)" }
+                            print $"($indent)(do $cell $remote $CONFLICT_SIDES.1.color) (do $cell $local $CONFLICT_SIDES.2.color) ($side.color)($side.name | fill --width 6)($REPORT_COLOR.reset) ($shown)"
                         }
                     }
                 }
+            }
+        }
+        # conflict: the record of mergeConflict; remote and local name the commits shown as the two sides.
+        # --kept: the files are left with Git's conflict markers for the user to resolve.
+        def printConflict [repo: string, conflict: record, --kept] {
+            print $"($REPORT_INDENT.section)($REPORT_COLOR.redBold)(glyph "✗" "x") conflict($REPORT_COLOR.reset)"
+            for side in ($CONFLICT_SIDES | skip 1) {
+                let commit = (historyCommits $repo [ ($conflict | get $side.name) ] | get 0)
+                print $"($REPORT_INDENT.item)($side.color)($side.name | fill --width 6)($REPORT_COLOR.reset)  ($REPORT_COLOR.magenta)($commit.hash | str substring 0..7)($REPORT_COLOR.reset) (commitTitle (commitSigners $repo [ $commit.hash ] | get -o $commit.hash) $commit.subject $REPORT_COLOR.reset)"
+            }
+            for file in $conflict.files {
+                # the same file under two names: the side that kept the old name is the one that did not rename
+                let path = if $file.remotePath not-in [ "" $file.path ] { $"($file.remotePath) -> ($file.path)" } else if $file.localPath not-in [ "" $file.path ] { $"($file.localPath) -> ($file.path)" } else { $file.path }
+                printFileLine $REPORT_INDENT.detail "U" $path "" --note (conflictActions $file)
+                printConflictRows $file.rows $REPORT_INDENT.patch
+            }
+            if $kept {
+                print $"($REPORT_INDENT.item)($REPORT_COLOR.yellowBold)left in the files for you: edit them, then git add <file> and git rebase --continue; cfg sync pushes the result($REPORT_COLOR.reset)"
+                print $"($REPORT_INDENT.item)($REPORT_COLOR.darkGray)cfg status --diff shows what is left; git rebase --abort gives up($REPORT_COLOR.reset)"
             }
         }
         # a conflict travels through `error make` as its last line, so that every caller may show it in the same way
@@ -257,7 +337,7 @@
         def printCommitFiles [repo: string, hash: string, --mtime, --patch] {
             let rows = (gitSafe $repo diff-tree --no-commit-id -r --name-status -M -C --root $hash | complete | get stdout | lines)
             let stats = (gitSafe $repo diff-tree --no-commit-id -r --numstat -M -C --root $hash | complete | get stdout | lines)
-            let hunks = if $patch { commitHunks $repo $hash } else { {} }
+            let hunks = if $patch { commitPatch $repo $hash } else { {} }
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
                 let letter = ($parts | first | str substring 0..0)
@@ -271,7 +351,7 @@
                 let date = if $mtime { (fileRecord $repo $letter $newPath).date } else { "" }
                 let date = if $date == "?" and $letter != "D" { "" } else { $date }
                 printFileLine $REPORT_INDENT.detail $letter $"($path)($counts)" $date
-                printHunkRows ($hunks | get -o $newPath | default [])
+                printHunkRows ($hunks | get -o $newPath | default []) $REPORT_INDENT.patch
             }
         }
         # with lock changes a commit gets two blocks, "Inputs:" then "Files:", both at the file indent
@@ -286,12 +366,19 @@
             printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
         }
         # A commit's message after who signed it: a known host in blue, UNSIGNED or UNKNOWN KEY in red. The name
-        # comes from the signature; cfg also starts its messages with "HOST: " for the readers of GitHub, which
-        # next to the signer would be a repetition. No signer while this host has no key to tell with.
+        # comes from the signature. cfg also starts its messages with "HOST: " for the readers of GitHub: when that
+        # is the signer, the name is not said twice and only its colon stays, in green; any other message is whole.
+        # No signer while this host has no key to tell with.
         def commitTitle [signer: any, subject: string, color: string] {
             if $signer == null { return $"($color)($subject)($REPORT_COLOR.reset)" }
-            let shown = if $signer.known { $subject | str replace --regex $"^($signer.name): " "" } else { $subject }
-            $"(if $signer.known { $REPORT_COLOR.blueBright } else { $REPORT_COLOR.redBold })($signer.name)($REPORT_COLOR.reset) ($color)($shown)($REPORT_COLOR.reset)"
+            if not $signer.known { return $"($REPORT_COLOR.redBold)($signer.name)($REPORT_COLOR.reset) ($color)($subject)($REPORT_COLOR.reset)" }
+            let prefix = $"($signer.name): "
+            let host = $"($REPORT_COLOR.blue)($signer.name)($REPORT_COLOR.reset)"
+            if ($subject | str starts-with $prefix) {
+                $"($host)($REPORT_COLOR.green):($REPORT_COLOR.reset) ($color)($subject | str substring ($prefix | str length)..)($REPORT_COLOR.reset)"
+            } else {
+                $"($host) ($color)($subject)($REPORT_COLOR.reset)"
+            }
         }
         # A commit not signed by a known host always shows its lines.
         def printHistoryCommit [repo: string, letter: string, commit: record, --mtime, --patch] {
@@ -300,7 +387,7 @@
             print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($commit.hash | str substring 0..7)($REPORT_COLOR.reset) (commitTitle $signer $commit.subject $mark.color)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
             printCommitDetails $repo $commit.hash --mtime=$mtime --patch=($patch or ($signer != null and not $signer.known))
         }
-        # renamed (R) or only rehashed (no mark, yellow) commit; the tree is unchanged, so only the lock changes are listed
+        # renamed (~) or only rehashed (no mark) commit, both yellow: historyDiff found the same tree under the new hash, so only the lock changes are listed
         def printRewrittenCommit [repo: string, letter: string, event: record] {
             let mark = (changeMark $letter)
             let oldHash = ($event.oldHash | str substring 0..7)
@@ -316,7 +403,7 @@
                 if $event.kind == "added" {
                     printHistoryCommit $repo "A" $event.commit
                 } else if $event.kind == "renamed" {
-                    printRewrittenCommit $repo "R" $event
+                    printRewrittenCommit $repo "M" $event
                 } else if $event.kind == "rehashed" {
                     printRewrittenCommit $repo "" $event
                 }
@@ -382,16 +469,17 @@
         def rewriteEvidence [repo: string, branch: string, result: record, --quiet, --preview] {
             let direction = $result.direction
             let reason = $result.diff.reason? | default "history"
+            if $reason == "signature" { return }  # nothing was rewritten: the commits and their lines are the whole story
             let evidence = (revisionEvidence $repo $result.accepted $result.candidate)
             syncEvidence $repo $branch $"Rewrite from ($direction): ($reason)\n($evidence)" --quiet=$quiet --preview=$preview
         }
         def printCatastrophe [repo: string, diff: record] {
             let reason = match ($diff.reason? | default "") {
-                "narHash" => "narHash changed for the same rev"
-                "signature" => "commits not signed by a known host (cfg.strictSigners)"
-                _ => $"($diff.deleted | length) commits deleted"
+                "narHash" => "CATASTROPHE: narHash changed for the same rev"
+                "signature" => "NOT TRUSTED: not signed by a known host; cfg sync in a terminal asks to accept"
+                _ => $"CATASTROPHE: ($diff.deleted | length) commits deleted"
             }
-            print -e $"($REPORT_INDENT.item)($REPORT_COLOR.redBold)CATASTROPHE: ($reason), branch skipped($REPORT_COLOR.reset)"
+            print -e $"($REPORT_INDENT.item)($REPORT_COLOR.redBold)($reason), branch skipped($REPORT_COLOR.reset)"
             for commit in $diff.deleted {
                 printHistoryCommit $repo "D" $commit
             }
@@ -414,7 +502,7 @@
                 let previous = (open --raw $marker | str trim)
                 if $previous == $result.candidate {
                     let short = (gitOut $repo rev-parse --short $result.candidate)
-                    let unresolved = ("CATASTROPHE still unresolved (origin " + $short + "), branch skipped")
+                    let unresolved = ((if $result.diff.reason? == "signature" { "NOT TRUSTED" } else { "CATASTROPHE" }) + " still unresolved (remote " + $short + "), branch skipped")
                     print -e ($REPORT_INDENT.section + $REPORT_COLOR.redBold + $unresolved + $REPORT_COLOR.reset)
                     return
                 }
@@ -475,7 +563,7 @@
             }
             if $result.state == "conflict" {
                 printBranchHeading $branch
-                printConflict $repo $result.conflict
+                printConflict $repo $result.conflict --kept=($result.conflict.kept? | default false)
                 return true
             }
             let diff = $result.diff?

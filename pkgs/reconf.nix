@@ -1,6 +1,6 @@
 # reconf — commits config changes and switches the Home Manager configurations
 # Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
-# Installed and given a sudo rule by sys/options/cfg.nix; calls cfg commit and gen clean.
+# Installed and given a sudo rule by sys/config/packages+security.nix; calls cfg commit and gen clean.
 # Usage: reconf [message?] [--no-add (-n)]
 # Example:
 #   reconf

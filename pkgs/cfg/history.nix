@@ -40,8 +40,6 @@
                 $signers | upsert $fields.0 (if $fields.1 == "G" { { name: $fields.2, known: true } } else { { name: (if $fields.1 == "N" { "UNSIGNED" } else { "UNKNOWN KEY" }), known: false } })
             }
         }
-        # the store file of the NixOS option cfg.strictSigners: present when commits of unknown signers are refused
-        const STRICT_SIGNERS = "/run/current-system/sw/share/cfg/strict-signers"
         def historyCommits [repo: string, hashes: list<string>] {
             if ($hashes | is-empty) { return [] }
             let result = (gitSafe $repo log --no-walk=unsorted '--format=%H%x1f%s%x1f%ad' '--date=format:%Y-%m-%d %H:%M:%S' ...$hashes | complete)
@@ -64,7 +62,7 @@
             }
         }
         # checks first-parent trees, allowing message-only renames but no deleted or changed commits
-        # --incoming: the candidate came from origin; with cfg.strictSigners its commits must be signed by a known host
+        # --incoming: the candidate came from the remote and has to be trusted (historyResult)
         def historyDiff [repo: string, accepted: string, candidate: string, --incoming] {
             if $accepted == $candidate { return (historyResult $repo true [] [] []) }
             if (gitSafe $repo merge-base --is-ancestor $accepted $candidate | complete | get exit_code) == 0 {
@@ -115,7 +113,10 @@
             if $kept and (lockTampered $repo $added) { return { kept: false, reason: "narHash", deleted: [], added: $added, events: [] } }
             # renamed and rehashed commits are new objects too
             let arrived = ($added | get hash) ++ ($events | where kind != "added" | get newHash)
-            if $kept and $incoming and ($STRICT_SIGNERS | path exists) and (commitSigners $repo $arrived | values | any { |signer| not $signer.known }) { return { kept: false, reason: "signature", deleted: [], added: $added, events: [] } }
+            # What arrives must end in a commit signed by a known host: a signature covers the whole history under it,
+            # so a host that built on an edit made on GitHub or a phone has vouched for it. Otherwise nothing is
+            # taken until someone accepts the commits in a terminal (confirmRewrite); they stay fetched meanwhile.
+            if $kept and $incoming and ($arrived | is-not-empty) and (commitSigners $repo [ ($arrived | last) ] | values | any { |signer| not $signer.known }) { return { kept: false, reason: "signature", deleted: [], added: $added, events: [] } }
             { kept: $kept, reason: (if $kept { "" } else { "history" }), deleted: $deleted, added: $added, events: $events }
         }
         # Confirm before accepting a rewritten history.
@@ -127,7 +128,7 @@
             printSectionHeading "remote"
             printCatastrophe $repo $diff
             rewriteEvidence $repo $branch { direction: "remote", diff: $diff, accepted: $accepted, candidate: $candidate } --preview
-            confirmHuman "take origin's history?"
+            confirmHuman (if $diff.reason == "signature" { "accept these commits?" } else { "take the remote history?" })
         }
         def confirmLocalRewrite [repo: string, branch: string, accepted: string, candidate: string] {
             if not (is-terminal --stdin) { return false }
