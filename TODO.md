@@ -56,6 +56,22 @@ Done: `nix-verify` (weekly by default; daily on a server, see Server) re-reads e
 - [~] Server host (no repository yet; move this to its own list then): `storeVerify.calendar = "daily"`; journal 4G; `restartIfChanged = false` for stateful services, bcachefs subvolumes, hosts entries for the local network without the Internet.
 - [ ] Hashed password file for the user (with secrets, see Sessions).
 
+## Kernel hardening
+
+- [ ] Apply these settings in the NixOS module. After reboot, check that the IOMMU uses translated DMA and verify the three sysctl values.
+
+```nix
+boot.kernelParams = [                  # Pass these options to Linux at boot.
+    "iommu.passthrough=0"              # Use IOMMU address translation by default for device access to RAM.
+    "randomize_kstack_offset=on"       # Vary the kernel stack offset on each system call.
+];                                     # End of the kernel command line options.
+boot.kernel.sysctl = {                 # Apply these runtime settings through systemd-sysctl.
+    "kernel.randomize_va_space" = 2;   # Randomize process addresses, including the stack, mappings and heap.
+    "kernel.kptr_restrict" = 2;        # Show zero for kernel pointers printed with %pK, even to root.
+    "kernel.dmesg_restrict" = 1;       # Require CAP_SYSLOG to read the kernel log with dmesg.
+};                                     # End of the sysctl settings.
+```
+
 ## Server disk encryption
 
 - [ ] One LUKS2 volume per disk, including the boot SSD, with bcachefs on top (`aes-xts-plain64 --key-size 512`, two 256-bit AES keys). Let cryptsetup choose the sector size from the device. Keep bcachefs data and metadata checksums for accidental corruption.
