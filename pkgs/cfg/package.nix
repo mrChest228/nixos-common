@@ -1,6 +1,6 @@
 # cfg — commits, syncs and fixes permissions of config repos in /etc/nixos (<vars.configPath>)
 # Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
-# Installed and given a sudo rule by sys/config/packages+security.nix, cfg-sync/cfg-perms units in services.nix (cfg-sync runs `cfg sync --quiet`).
+# Installed and given a sudo rule by sys/options/cfg.nix, cfg-sync/cfg-perms units in sys/options/services/cfg.nix (cfg-sync runs `cfg sync --quiet`).
 # Called by update, rebuild and reconf for commits and permissions.
 # Usage:
 #   cfg commit [message] [--host (-h) <host|cur|com>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d)] — commit and push changes;

@@ -146,14 +146,16 @@
             if $rebase.exit_code != 0 {
                 let stopped = (gitOut $repo rev-parse -q --verify REBASE_HEAD)
                 let unmerged = (gitOut $repo -c core.quotePath=false diff --name-only --diff-filter=U)
-                # read the conflicting versions out of the worktree before the abort removes them
-                let files = ($unmerged | lines | each { |path| { path: $path, blocks: (try { conflictBlocks (open --raw ([$repo $path] | path join) | decode utf-8) } catch { [] }) } })
+                let reached = (gitOut $repo rev-parse HEAD)  # what the stopped commit was being put on
                 let patch = (gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --cc --diff-filter=U -- | complete | diagnosticOutput $in)
                 let abort = if ([$gitDir "rebase-merge"] | path join | path exists) or ([$gitDir "rebase-apply"] | path join | path exists) {
                     let result = (gitSafe $repo rebase --abort | complete)
                     if $result.exit_code == 0 { "Rebase aborted; local branch retained" } else { $"Rebase abort failed; inspect manually: ($result.stderr)" }
                 } else { "No rebase to abort" }
-                if ($files | is-not-empty) and ($abort | str starts-with "Rebase aborted") { conflictError $repo { files: $files, remote: $candidate, local: (if $stopped == "" { $local } else { $stopped }) } }
+                if $stopped != "" and ($abort | str starts-with "Rebase aborted") {
+                    let conflict = (mergeConflict $repo $reached $stopped --base $"($stopped)^")
+                    if $conflict != null { conflictError $repo ($conflict | upsert remote $candidate) }
+                }
                 let evidence = (revisionEvidence $repo $candidate $local)
                 error make { msg: $"($repo): rebase failed\n($abort); REBASE_HEAD=($stopped)\n($rebase.stdout)($rebase.stderr)\nUnmerged paths:\n($unmerged)\nConflict patch before abort:\n($patch)\n($evidence)" }
             }
@@ -305,12 +307,9 @@
             }
             if $replay.exit_code != 0 {
                 # the branch is not checked out: the conflicts are read from a merge of the two tips made in memory
-                let merge = (gitSafe $repo -c merge.conflictStyle=diff3 merge-tree --write-tree --name-only --no-messages -z $candidate $local | complete)
-                let entries = ($merge.stdout | split row (char nul) | where { |entry| $entry != "" })
-                let conflicts = if $merge.exit_code == 1 { $entries | skip 1 | uniq } else { [] }
-                if ($conflicts | is-empty) { error make { msg: $"($repo): replay failed\n($replay.stdout)($replay.stderr)\n(revisionEvidence $repo $candidate $local)" } }
-                let files = ($conflicts | each { |path| { path: $path, blocks: (conflictBlocks (gitSafe $repo cat-file blob $"($entries.0):($path)" | complete | get stdout)) } })
-                return { online: true, state: "conflict", branch: $branch, conflict: { files: $files, remote: $candidate, local: $local } }
+                let conflict = (mergeConflict $repo $candidate $local)
+                if $conflict == null { error make { msg: $"($repo): replay failed\n($replay.stdout)($replay.stderr)\n(revisionEvidence $repo $candidate $local)" } }
+                return { online: true, state: "conflict", branch: $branch, conflict: $conflict }
             }
             # git replay never signs: its commits are recreated one by one with the host signature before the ref moves
             let updates = ($replay.stdout | lines | where { |line| $line != "" } | each { |line|

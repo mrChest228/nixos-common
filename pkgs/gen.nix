@@ -1,6 +1,6 @@
 # gen — lists, switches, deletes and cleans system, HM and user-profile generations
 # Root-only actions re-run through sudo (NOPASSWD for wheel) when started by a user; gen does not take the config lock.
-# Installed by sys/config/packages+security.nix; update, rebuild and reconf call `gen clean`, switching commands call `gen del`.
+# Installed by sys/options/cfg.nix; update, rebuild and reconf call `gen clean`, switching commands call `gen del`.
 # Usage:
 #   gen del [...ids]
 #   gen switch <id>

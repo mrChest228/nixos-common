@@ -1,6 +1,6 @@
 # rebuild — commits pending config changes and switches to the current NixOS configuration
 # Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
-# Installed and given a sudo rule by sys/config/packages+security.nix; calls cfg commit/perms and gen clean.
+# Installed and given a sudo rule by sys/options/cfg.nix; calls cfg commit/perms and gen clean.
 # Usage: rebuild [message?] [--no-add (-n)]
 # Examples:
 #   rebuild

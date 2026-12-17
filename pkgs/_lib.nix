@@ -271,10 +271,6 @@
         def requireHostKey [] {
             if not ("${hostKey}" | path exists) { error make { msg: "no host key ${hostKey}: cfg signs every commit with it" } }
         }
-        # the host names whose keys are in ${signers}; call after signersKnown
-        def knownHosts [] {
-            open --raw "${signers}" | lines | each { |line| $line | split row " " | first }
-        }
         # Git run by hand in the repository signs with the host key as well (commit, rebase, merge): otherwise a
         # conflict resolved by hand would leave unsigned commits carrying this host's name
         def signByHand [repo: string] {
