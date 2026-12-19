@@ -17,7 +17,7 @@ in (scripts.mkRootConfigCommand "rebuild" ''
             }
             checkNoForeign
             commitIfChanged "Rebuild" $message --no-add=$no_add
-            let bootedGen = ((^${scripts.bin.readlink} -f /run/current-system | complete).stdout | str trim)
+            let bootedGen = ((^${scripts.bin.readlink} -f /run/booted-system | complete).stdout | str trim)
             let lstGen = ((^${scripts.bin.readlink} -f /nix/var/nix/profiles/system | complete).stdout | str trim)
             # --impure: see sys/nixos/iets.nix (iets reads the locked local common only in impure mode)
             ^${scripts.bin.nh} os switch -R -H ${vars.host} ${vars.configPath}/cur --impure

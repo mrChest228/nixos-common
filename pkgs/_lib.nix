@@ -428,9 +428,10 @@
                 ^${bin.runuser} -u $u -- ${bin.env} HOME=$"/home/($u)" XDG_RUNTIME_DIR=$"/run/user/($uid)" ${bin.nh} home switch ${vars.configPath}/cur -c $"($u)@${vars.host}" --impure
             }
         }
-        # lstGen is the last built generation that was never booted (maybe switched into); deleting its
-        # profile link is safe even when switched into: the running system stays a GC root via
-        # /nix/var/nix/gcroots/current-system
+        # Generations switched into between two boots differ little: only the last of them is kept. lstGen is the
+        # newest generation before this build; it is dropped unless it is the one booted from (bootedGen,
+        # /run/booted-system: /run/current-system follows every switch and would always equal lstGen) or nothing new
+        # was built. Deleting its profile link is safe while it runs: /nix/var/nix/gcroots/current-system holds it
         def dropLstGen [bootedGen: string, lstGen: string, newGen: string] {
             if ($lstGen == $bootedGen) or ($lstGen == $newGen) { return }
             let lstLinks = (ls /nix/var/nix/profiles

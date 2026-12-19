@@ -1,7 +1,17 @@
-{ config, lib, pkgs, vars, com, cur, ... }:
+{ config, lib, pkgs, utils, vars, com, cur, ... }:
 let
     esp = config.boot.loader.efi.efiSysMountPoint;
 in {
+    # systemd's own ESP automount (systemd-gpt-auto-generator) stays as the fallback: it starts after this service and,
+    # with the ESP already mounted, would fail with "already a mount point, refusing start". With the condition it is
+    # skipped silently then, and works as before when this service has failed
+    systemd.units."${utils.escapeSystemdPath esp}.automount" = {
+        overrideStrategy = "asDropin";
+        text = ''
+            [Unit]
+            ConditionPathIsMountPoint=!${esp}
+        '';
+    };
     # boot.automount is based on LoaderDevicePartUUID that are given from bootloader. Systemd-boot gives this variable, but some unknown bootloader (maybe even GRUB2) doesn't give it. I hate this. This service mounts /boot only from UEFI variables
     systemd.services.smart-boot-mount = {
         description = "ESP mount based on UEFI BootCurrent/BootXXXX variables only";

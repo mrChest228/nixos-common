@@ -25,7 +25,7 @@ in (scripts.mkRootConfigCommand "update" ''
                 error make { msg: "nix flake update failed" }
             }
             commitIfChanged "Update" $message --no-add=$no_add
-            let bootedGen = ((^${scripts.bin.readlink} -f /run/current-system | complete).stdout | str trim)
+            let bootedGen = ((^${scripts.bin.readlink} -f /run/booted-system | complete).stdout | str trim)
             let lstGen = ((^${scripts.bin.readlink} -f /nix/var/nix/profiles/system | complete).stdout | str trim)
             # drivers depending on the new kernel (e.g. nvidia userspace vs the loaded module) break on
             # switch, so the new generation only takes effect after a reboot
