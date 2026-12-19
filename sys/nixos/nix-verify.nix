@@ -18,7 +18,7 @@ in {
         };
         services.nix-verify = {
             description = "Check /nix/store contents";
-            # nh-clean takes the same lock (sys/nix.nix): gc must not delete paths under the check, the two wait for each other
+            # nh-clean takes the same lock (sys/nixos/nix.nix): gc must not delete paths under the check, the two wait for each other
             script = ''
                 exec 9> /run/lock/nix-maintenance.lock
                 ${pkgs.util-linux}/bin/flock 9

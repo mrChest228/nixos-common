@@ -1,4 +1,4 @@
-# clean — the nh-clean job (sys/nix.nix: generations, bootloader, gc, store optimise) now, with the output here. Runs the
+# clean — the nh-clean job (sys/nixos/nix.nix: generations, bootloader, gc, store optimise) now, with the output here. Runs the
 # service's own ExecStart in a transient unit nh-clean-now at low priority; Ctrl+C stops it. Root; a user is re-run
 # through sudo (NOPASSWD for wheel). Only generations + bootloader, fast: `gen clean`.
 # Usage:
