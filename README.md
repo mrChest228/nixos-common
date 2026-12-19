@@ -22,13 +22,15 @@ in the kernel, in glibc's ABI and in systemd, and can only be fixed there.
    units (`PrivateTmp`, `RuntimeDirectory`). Here: `/tmp/user-UID`, mode 700; per program is in `TODO.md`.
 4. **`/usr`, `/usr/local`, `/bin`, `/sbin`, `/lib`.** A second disk mounted in 1971 because the first one was full,
    copied by every distribution since; has nothing to do with users. One directory of programs is enough.
-   Here `/usr` does not exist (`sys/nixos/root.nix`); `/sbin`, `/lib` and `/usr/local` never did.
+   Here `/sbin`, `/lib` and `/usr/local` do not exist. `/usr` does, for one link, `/usr/bin/env`: thanks to every
+   fucking script that starts with `#!/usr/bin/env` instead of naming what it runs, the installer of half the
+   programs downloaded from the internet among them. `/usr/bin/sh`, `/usr/bin/python` and the like still fail.
 5. **`/lib64`.** The path of the loader, `/lib64/ld-linux-x86-64.so.2`, is written into every program built for
    another distribution, with the word size of the processor in the name of a root directory. Stays while nix-ld
    is on, with that one file in it.
 6. **`/bin/sh` and `#!/usr/bin/env`.** The first is compiled into libc (`system()`, `popen()`), so `/bin` exists for
    one link. The second exists because the kernel does not look an interpreter up in `PATH`, so every script names
-   a program in a directory that is there for nothing else. Here it fails; `sh script` or `python script` runs it.
+   a program in a directory that is there for nothing else.
 7. **Memory of a file in tmpfs and memory of a program are the same to the kernel.** A large temporary file pushes
    idle programs into swap instead of going there itself; a mount cannot be told "evict this first".
 8. **`/run/user/UID`.** A directory `user` whose only purpose is one more level; `/run/user-UID` says the same.
