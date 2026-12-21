@@ -14,6 +14,11 @@
                 ncurses icu libelf libunwind numactl    # terminal programs, .NET, profilers, benchmarks
                 ocl-icd libva openal                    # OpenCL, video decoding, sound of games and benchmarks
                 libxshmfence libxkbfile                 # Electron
+                # below the desktop: what interpreters, databases and command-line tools link to
+                fuse fuse3                              # libfuse.so.2: an AppImage mounts itself with it
+                libffi sqlite readline libedit gdbm     # Python, Ruby and other interpreters shipped as binaries
+                pcre2 lz4 libxslt libuv libaio          # grep-like tools, archives, XML, Node, databases and fio
+                libseccomp libcap_ng                    # sandboxes of browsers and container tools
             ]);
     };
 }

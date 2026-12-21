@@ -70,7 +70,7 @@
         # Git's patch text -> the changed lines by file path, as { number, text } rows: `number` is the line's
         # number in the new file ("" for a removed line), `text` starts with +, - or a space. Git's
         # "@@ -a,b +c,d @@" headers (b old lines from line a became d new lines from line c) only feed the
-        # numbering; a row of "..." stands between two places. `everything`: the command that prints a file
+        # numbering; a row with "..." for a number stands between two places. `everything`: the command that prints a file
         # in full, the path is added to it. --full: no limits.
         def patchRows [patch: string, everything: string, --full] {
             $patch | split row --regex '(?m)^diff --git ' | skip 1 | reduce --fold {} { |block, files|
@@ -99,7 +99,7 @@
                 let hidden = if $full { 0 } else { [ 0 (($places | length) - $PATCH_LIMIT.places) ] | math max }
                 let shown = ($places | take (($places | length) - $hidden) | enumerate | each { |place|
                     let over = if $full { 0 } else { [ 0 (($place.item | length) - $PATCH_LIMIT.rows) ] | math max }
-                    { over: $over, rows: ((if $place.index > 0 { [ { number: "", text: "..." } ] } else { [] })
+                    { over: $over, rows: ((if $place.index > 0 { [ { number: "...", text: "" } ] } else { [] })
                         ++ ($place.item | take (($place.item | length) - $over))
                         ++ (if $over > 0 { [ { number: "", text: $"[($over) more lines]" } ] } else { [] })) }
                 })
@@ -117,13 +117,13 @@
             patchRows $patch $"git show ($hash | str substring 0..7) --"
         }
         # the uncommitted changes under `specs` (paths inside the repository; none: all of it), new files included
-        def worktreePatch [repo: string, specs: list<string>, --full] {
+        def worktreePatch [repo: string, specs: list<string>] {
             let scope = (if ($specs | is-empty) { [ "." ] } else { $specs }) ++ (diffExcluded)
             let tracked = (gitSafe $repo -c core.quotePath=false --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout)
             let added = (gitSafe $repo -c core.quotePath=false ls-files --others --exclude-standard -z -- ...$scope | complete | get stdout | split row (char nul) | where { |path| $path != "" } | each { |path|
                 gitSafe $repo -c core.quotePath=false --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout
             } | str join)
-            patchRows ($tracked + $added) "cfg status --diff --full" --full=$full
+            patchRows ($tracked + $added) "" --full
         }
         # `text` with only what differs from `other` in `color`: the characters the two lines share at the start
         # and at the end stay plain
@@ -164,11 +164,12 @@
         # a changed line is coloured only where it differs from the line it replaces; a new or removed line, whole
         # `indent`: where the rows start; every report puts them 3 columns deeper than the file they belong to
         def printHunkRows [rows: list<record>, indent: string] {
-            let width = ($rows | each { |row| $row.number | str length } | append 1 | math max)
+            let width = ($rows | where number != "..." | each { |row| $row.number | str length } | append 1 | math max)
             let pairs = (replacedRows $rows)
             for entry in ($rows | enumerate) {
+                if $entry.item.number == "..." { print $"($indent)($REPORT_COLOR.darkGray)...($REPORT_COLOR.reset)"; continue }
                 let text = (cleanDiagnostic $entry.item.text)
-                let color = if ($text | str starts-with "+") { $REPORT_COLOR.green } else if ($text | str starts-with "-") { $REPORT_COLOR.red } else if ($text | str starts-with "[") or $text == "..." { $REPORT_COLOR.darkGray } else { $REPORT_COLOR.reset }
+                let color = if ($text | str starts-with "+") { $REPORT_COLOR.green } else if ($text | str starts-with "-") { $REPORT_COLOR.red } else if ($text | str starts-with "[") { $REPORT_COLOR.darkGray } else { $REPORT_COLOR.reset }
                 let other = ($pairs | get -o ($entry.index | into string))
                 let shown = if $other == null { $"($color)($text)($REPORT_COLOR.reset)" } else {
                     $"($color)($text | str substring 0..0)($REPORT_COLOR.reset)(markDifference ($text | str substring 1..) (cleanDiagnostic $other | str substring 1..) $color)"
@@ -335,11 +336,11 @@
         # one row per file: status from --name-status, +added/-deleted lines from --numstat (same order; "-" for binary);
         # --mtime adds the worktree modification time (local commits only, fetched files carry the pull time);
         # --patch puts the file's changed lines under its row
-        def printCommitFiles [repo: string, hash: string, --mtime, --patch, --unasked] {
+        def printCommitFiles [repo: string, hash: string, --mtime, --patch] {
             let rows = (gitSafe $repo diff-tree --no-commit-id -r --name-status -M -C --root $hash | complete | get stdout | lines)
             let stats = (gitSafe $repo diff-tree --no-commit-id -r --numstat -M -C --root $hash | complete | get stdout | lines)
             let all = if $patch { commitPatch $repo $hash } else { {} }
-            let hunks = if $unasked { $all | transpose path rows | take $PATCH_LIMIT.files | reduce --fold {} { |file, kept| $kept | insert $file.path $file.rows } } else { $all }
+            let hunks = ($all | transpose path rows | take $PATCH_LIMIT.files | reduce --fold {} { |file, kept| $kept | insert $file.path $file.rows })
             let silent = ($all | columns | length) - ($hunks | columns | length)
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
@@ -359,7 +360,7 @@
             if $silent > 0 { print $"($REPORT_INDENT.detail)($REPORT_COLOR.darkGray)[the lines of ($silent) more files: git -C ($repo) show ($hash | str substring 0..7)]($REPORT_COLOR.reset)" }
         }
         # with lock changes a commit gets two blocks, "Inputs:" then "Files:", both at the file indent
-        def printCommitDetails [repo: string, hash: string, --mtime, --patch, --unasked] {
+        def printCommitDetails [repo: string, hash: string, --mtime, --patch] {
             let changes = (commitFlakeInputs $repo $hash).changes
             if ($changes | is-not-empty) {
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Inputs:($REPORT_COLOR.reset)"
@@ -367,13 +368,14 @@
                 print ""
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Files:($REPORT_COLOR.reset)"
             }
-            printCommitFiles $repo $hash --mtime=$mtime --patch=$patch --unasked=$unasked
+            printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
         }
         # A commit's message after who signed it: a known host in blue, UNSIGNED or UNKNOWN KEY in red. The name
         # comes from the signature. cfg also starts its messages with "HOST: " for the readers of GitHub: when that
         # is the signer, the name is not said twice and only its colon stays, in green; any other message is whole.
         # No signer while this host has no key to tell with.
         def commitTitle [signer: any, subject: string, color: string] {
+            let subject = (cleanDiagnostic $subject)
             if $signer == null { return $"($color)($subject)($REPORT_COLOR.reset)" }
             if not $signer.known { return $"($REPORT_COLOR.redBold)($signer.name)($REPORT_COLOR.reset) ($color)($subject)($REPORT_COLOR.reset)" }
             let prefix = $"($signer.name): "
@@ -385,12 +387,12 @@
             }
         }
         # A commit not signed by a known host always shows its lines.
-        def printHistoryCommit [repo: string, letter: string, commit: record, --mtime, --patch] {
+        def printHistoryCommit [repo: string, letter: string, commit: record, --mtime] {
             let mark = (changeMark (if $letter == "A" { "N" } else { $letter }))
             let signer = (commitSigners $repo [ $commit.hash ] | get -o $commit.hash)
             print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($commit.hash | str substring 0..7)($REPORT_COLOR.reset) (commitTitle $signer $commit.subject $mark.color)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
             let untrusted = $signer != null and not $signer.known
-            printCommitDetails $repo $commit.hash --mtime=$mtime --patch=($patch or $untrusted) --unasked=($untrusted and not $patch)
+            printCommitDetails $repo $commit.hash --mtime=$mtime --patch=$untrusted
         }
         # renamed (~) or only rehashed (no mark) commit, both yellow: historyDiff found the same tree under the new hash, so only the lock changes are listed
         def printRewrittenCommit [repo: string, letter: string, event: record] {
@@ -414,17 +416,20 @@
                 }
             }
         }
-        # patched: the commit this very command made; only it is shown with its changed lines
-        def printLocalDiff [repo: string, files: list<record>, commits: list<record>, patched?: string] {
+        def printLocalDiff [repo: string, files: list<record>, commits: list<record>] {
             if ($files | is-empty) and ($commits | is-empty) { return }
             printSectionHeading "local"
             printLocalFiles $files
             for commit in $commits {
-                printHistoryCommit $repo "A" $commit --mtime --patch=($commit.hash == $patched)
+                printHistoryCommit $repo "A" $commit --mtime
             }
         }
+        # Text of a file, a commit message or a file name, safe to print: a control character (an escape sequence
+        # that recolours or moves the cursor among them) is shown as its code, \x1b, and does nothing. Tab stays.
         def cleanDiagnostic [line: string] {
-            $line | ansi strip | str replace --all --regex '[\x00-\x08\x0b-\x1f\x7f-\x9f]' ""
+            let control = '[\x00-\x08\x0a-\x1f\x7f-\x9f]'
+            if $line !~ $control { return $line }
+            $line | split chars | each { |char| if $char =~ $control { '\x' + ($char | into binary | encode hex | str lowercase) } else { $char } } | str join
         }
         def printPatchLine [line: string, indent?: string] {
             let color = if ($line | str starts-with "diff ") or ($line | str starts-with "--- ") or ($line | str starts-with "+++ ") { $REPORT_COLOR.whiteBold
@@ -544,7 +549,7 @@
                 if $direction == "remote" {
                     printSectionHeading "remote"
                     printCatastrophe $repo $result.diff
-                    printLocalDiff $repo ($result.localFiles? | default []) ($result.pushed? | default []) $result.patched?
+                    printLocalDiff $repo ($result.localFiles? | default []) ($result.pushed? | default [])
                 } else {
                     let remoteDiff = $result.remoteDiff? | default null
                     if $remoteDiff != null and not $remoteDiff.kept {
@@ -589,7 +594,7 @@
             } else if $remoteChanged {
                 printRemoteDiff $repo ($diff | default { events: [] })
             }
-            printLocalDiff $repo $localFiles $pushed $result.patched?
+            printLocalDiff $repo $localFiles $pushed
             true
         }
         def printRepoResults [repo: string, results: list<record>, --quiet] {

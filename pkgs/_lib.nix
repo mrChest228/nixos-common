@@ -179,7 +179,13 @@
         def configRepos [] {
             [ "${vars.configPath}/common" ] ++ (hostRepos)
         }
+        # host: a repository's name, cur, com, or a path inside a repository ("." too)
         def hostRepo [host: string] {
+            if ($host | str contains "/") or $host == "." {
+                let repo = (repoFromPath $host)
+                if $repo == null { error make { msg: $"($host): not inside a config repository" } }
+                return $repo
+            }
             let dir = (if $host == "cur" { "${vars.host}" } else if $host in [ "com" "common" ] { "common" } else { $host })
             if $dir !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' { error make { msg: $"($host): not a repo name" } }
             let repo = $"${vars.configPath}/($dir)"

@@ -79,10 +79,12 @@
             }
             $files
         }
-        # the paths as given on a command line -> { repo: [ paths inside it ] }
-        def pathSpecs [paths: list<string>] {
+        # the paths as given on a command line -> { repo: [ paths inside it ] }. A relative path is looked up
+        # from where the command runs, or from the repository named by --host: cfg commit -h com -m fix sys/nix.nix
+        def pathSpecs [paths: list<string>, host?: string] {
+            let base = if $host == null { $env.PWD } else { hostRepo $host }
             $paths | reduce --fold {} { |path, found|
-                let full = ($path | path expand)
+                let full = ($base | path join $path | path expand)
                 let repo = (repoFromPath $full)
                 if $repo == null { error make { msg: $"($path): not inside a config repository" } }
                 let root = ($repo | path expand)
@@ -107,19 +109,16 @@
             }
             { files: (if ($specs | is-empty) { $files } else { worktreeFiles $repo }), committed: $committed, hash: (if $committed { gitOut $repo rev-parse HEAD } else { "" }) }
         }
-        # --patch (cfg commit --diff): the report shows the changed lines of the commit made here under its files,
-        # the same in a terminal, a tty and a pipe
         # --local: the sync before the commit was stopped, so nothing is pushed
-        def commitAndPush [repo: string, message: string, remoteDiff?: record, --specs: any, --no-add, --patch, --local] {
+        def commitAndPush [repo: string, message: string, remoteDiff?: record, --specs: any, --no-add, --local] {
             let changes = (commitRepo $repo $message $specs --no-add=$no_add)
-            let patched = if $patch { $changes.hash } else { "" }
             let branch = (repoBranch $repo)
             # the commit made here, kept here
             let kept = { |reason: string|
                 if $changes.committed {
                     printRepoHeading $repo
                     printBranchHeading $branch
-                    printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ]) $patched
+                    printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ])
                 }
                 if $reason == "held" { warnHeld $repo } else { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed; cfg sync merges with remote($REPORT_COLOR.reset)" }
                 true
@@ -134,7 +133,7 @@
                 return (do $kept "stopped")
             })
             if $pushed.state == "catastrophe" {
-                let result = ($pushed | merge { localFiles: $changes.files, remoteDiff: $remoteDiff, patched: $patched, pushed: (if $changes.committed { historyCommits $repo [ $changes.hash ] } else { [] }) })
+                let result = ($pushed | merge { localFiles: $changes.files, remoteDiff: $remoteDiff, pushed: (if $changes.committed { historyCommits $repo [ $changes.hash ] } else { [] }) })
                 printRepoHeading $repo
                 printBranchResult $repo $branch $result
                 if ($commits | is-not-empty) or $changes.committed { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed($REPORT_COLOR.reset)" }
@@ -143,7 +142,7 @@
             let pending = if $pushed.state == "pushed" or $pushed.state == "offline" { $commits } else { [] }
             let state = if ($remoteDiff != null) and not $remoteDiff.kept { "rewritten" } else { $pushed.state }
             let state = if $state == "offline" { "local-ahead" } else { $state }
-            let result = { state: $state, branch: $branch, diff: $remoteDiff, localFiles: $changes.files, pushed: $pending, patched: $patched }
+            let result = { state: $state, branch: $branch, diff: $remoteDiff, localFiles: $changes.files, pushed: $pending }
             if (branchHasReport $result) { printRepoHeading $repo }
             printBranchResult $repo $branch $result
         }

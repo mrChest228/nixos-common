@@ -3,14 +3,14 @@
 # Installed and given a sudo rule by sys/config/packages+security.nix, cfg-sync/cfg-perms units in sys/config/services.nix (cfg-sync runs `cfg sync --quiet`).
 # Called by update, rebuild and reconf for commits and permissions.
 # Usage:
-#   cfg commit [message] [--host (-h) <host|cur|com>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d)] — commit and push changes;
-#     --diff shows the changed lines with their line numbers, except the files of programs.cfg.diffIgnore
+#   cfg commit [message] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] — commit and push changes
 #   cfg commit -m <message> <paths...> — commit and push only these files and directories
-#   cfg status [paths...] [--host (-h) <host|cur|com>] [--all (-a)] [--diff (-d)] [--full (-f)] — what is changed and not committed;
-#     --diff adds the changed lines (the three versions for a file with a conflict), --full lifts the limit on their number
-#   cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--help] — rename this or an earlier commit
+#     no question is asked: cfg status --diff shows the lines before; nothing to commit makes no commit (the push still runs)
+#   cfg status [paths...] [--host (-h) <host|cur|com|path>] [--all (-a)] [--diff (-d)] — what is changed and not committed;
+#     --diff adds the changed lines with their numbers (the three versions for a file with a conflict), except the files of programs.cfg.diffIgnore
+#   cfg rename <message> [n] [--host (-h) <host|cur|com|path>] [--single (-s)] [--help] — rename this or an earlier commit
 #     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order
-#   cfg sync [--host (-h) <host|cur|com>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm
+#   cfg sync [--host (-h) <host|cur|com|path>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm
 #     a rewritten history or commits without a known signature, and the only one that leaves a conflict in the files to be resolved
 #   cfg perms — repair config repository permissions
 #   cfg hold [.|path|repo|all|com|cur] — pause cfg fetch/push; local commits and renames still work.
@@ -21,6 +21,8 @@
 #   cfg commit "niri: blur"
 #   cfg status sys hm/niri.nix --diff
 #   cfg commit -m "niri: blur" hm/niri.nix
+#   cfg commit -h com -m "nix: gc" sys/nix.nix   # from any directory: with --host a relative path starts in that repository
+#   cfg status -h ~/work/nixos-common --diff     # --host is a name or a path inside a repository
 #   cfg rename "niri: blur"
 #   cfg rename "niri: blur" -1   # rename the commit before the last one
 #   cfg rename -1 "niri: blur"   # the same
