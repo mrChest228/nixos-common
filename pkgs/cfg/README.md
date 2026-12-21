@@ -37,7 +37,7 @@ The same flag in every command; only what is taken without it differs.
 |---|---|
 | `cfg status` | `no` |
 | `cfg status -N` | `short` |
-| `cfg commit` | `no`: the commit is made without a question, so the lines would come too late; look before with `cfg status -d short` or after with `cfg status -1` |
+| `cfg commit` | `no`: the commit is made without a question, so the lines would come too late; look before with `cfg status -d short` or after with `cfg status -0` |
 
 Files of `programs.cfg.diffIgnore` (lock files, secrets) never show lines.
 
@@ -49,7 +49,7 @@ What is changed and not committed. Reads only: no lock, no network.
 
 | Flag | |
 |---|---|
-| `-N` | the commit N back from the end of the branch instead: `-1` is the last one. Shows its lock changes and files |
+| `-N` | a commit instead: `-0` is the last one, `-1` the one before it, as in `cfg rename`. Shows its lock changes and files |
 | `--branch X`, `-b X` | with `-N`: of branch X, without checking it out |
 | `--host`, `--all`, `--diff` | see above |
 
@@ -58,8 +58,8 @@ cfg status                      # names of the changed files
 cfg status -d short             # with lines, shortened
 cfg status sys hm/niri.nix -d full
 cfg status -a                   # every repository
-cfg status -1                   # the last commit
-cfg status -3 -b server -d full # the third from the end of branch server, every line
+cfg status -0                   # the last commit
+cfg status -2 -b server -d full # two before the last of branch server, every line
 ```
 
 ### `cfg commit [message]`, `cfg commit -m <message> <paths...>`
@@ -146,10 +146,15 @@ Repairs owners and modes of the config repositories.
 ## How a line is shown
 
 - A changed line is coloured only where it differs from the line it replaced; a new or removed line, whole.
-- Inside such a difference a space is a gray `·` and a tab a gray `→` on the colour of the change.
-- Spaces and tabs at the end of a changed line: `·` and `→` on red.
+- Inside such a difference a space is a gray `·`, never in the colour of a side; a tab is a gray ` -> `, four columns, on the colour of the change.
+- Spaces and tabs at the end of a changed line: `·` and ` -> ` on red.
 - Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`) and do nothing to
   the terminal; a letter of another alphabet posing as Latin inside a Latin word gets the same background.
-- A conflict has two columns of numbers: remote's (yellow) and the local one (green), `-` where that side has no
-  such line. The old line has `-` in both; in it, what remote removed is yellow, what local removed is green,
-  what both removed is red.
+- A conflict has two columns of numbers: remote's (yellow) and the local one (green), `-` where that side has
+  no such line; the space between the columns is never coloured. A block is shown old line by old line:
+  - nobody touched it: once, with both numbers;
+  - one side touched it: the old line with the other side's number, then the new line of the side that did;
+  - both touched it: the old line with `-` in both columns, then remote's line, then the local one;
+  - in the old line, what remote took out is yellow, what local took out is green, what both did is red;
+  - a deleted line is the old line alone, whole in the colour of the side that deleted it.
+- More than 8 lines of one kind in a row: the first 4, `...`, the last 4. `...` stands outside the columns.

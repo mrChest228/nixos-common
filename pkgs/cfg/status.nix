@@ -2,7 +2,7 @@
 ''
         # cfg status: what is changed and not committed: under the given files and directories, else in the
         # repository of --host, else in the one the current directory is in, else in this host's. --all: in every repository.
-        # cfg status -N: the commit N back from the end of the branch (-1 is the last one), with its lock
+        # cfg status -N: the commit N before the last one of the branch (-0 is the last one, as in cfg rename), with its lock
         # changes and files; --branch: of that branch instead of the checked-out one.
         # --diff: the changed lines too (DIFF_MODES); a file with a conflict shows its three versions.
         # "no" unless given for what is not committed, "short" for a commit. Reads only: no lock, no network.
@@ -15,10 +15,9 @@
         }
         # one commit of each repository: `back` commits from the end of `branch` (null: the checked-out one)
         def statusCommit [repos: list<string>, back: int, branch: any, diff: string] {
-            if $back < 1 { error make { msg: "-0 is what is not committed: cfg status" } }
             for repo in $repos {
                 let name = ($branch | default (statusBranch $repo))
-                let found = (gitSafe $repo rev-parse -q --verify $"($branch | default HEAD)~($back - 1)^{commit}" | complete)
+                let found = (gitSafe $repo rev-parse -q --verify $"($branch | default HEAD)~($back)^{commit}" | complete)
                 printRepoHeading $repo
                 printBranchHeading $name
                 if $found.exit_code != 0 {
@@ -36,7 +35,7 @@
             let host = $given.host?
             let all = ($given.all? | default false)
             let diff = (diffMode $given.diff? (if $given.back == null { "no" } else { "short" }))
-            if $given.back == null and $given.branch? != null { error make { msg: "--branch goes with a commit: cfg status -1 --branch <branch>" } }
+            if $given.back == null and $given.branch? != null { error make { msg: "--branch goes with a commit: cfg status -0 --branch <branch>" } }
             if $given.back != null and ($paths | is-not-empty) { error make { msg: "a commit is shown whole: no paths with -N" } }
             if $given.back != null { return (statusCommit (if $all { configRepos } else { [ (currentRepo $host --single) ] }) $given.back $given.branch? $diff) }
             let picked = (pathSpecs $paths $host)

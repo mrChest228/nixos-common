@@ -3,7 +3,7 @@
         # Usage: cfg commit [message] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d) <no|short|full>]
         #        cfg commit -m <message> <paths...>   only these files and directories (cfg status lists what changed)
         # --diff is "no" unless given: the commit is made without a question, so the lines would be shown when
-        # nothing can be done about them. cfg status -d short shows them before, cfg status -1 the commit after.
+        # nothing can be done about them. cfg status -d short shows them before, cfg status -0 the commit after.
         # What stops the sync before the commit (a conflict with remote, remote changes to files that stay
         # uncommitted) does not stop the commit: it is made and kept here until cfg sync.
         def "main commit" [...words: string, --message(-m): string, --host(-h): string, --all(-a), --single(-s), --no-add(-n), --diff(-d): string, --no-lock, --paths] {
@@ -12,10 +12,14 @@
             let base = if $host == null { $env.PWD } else { hostRepo $host }
             # --paths: how the command passes its arguments to itself under the locks, the message first ("": none)
             if not $paths and $message == null and ($words | length) > 1 { error make { msg: "several arguments: give the message with -m, the rest are the paths to commit" } }
-            # One word without -m is the message, and everything is committed under it. A word that is a file,
-            # a directory or a mask here is far more likely a forgotten -m, so it is asked to be said in full.
-            if not $paths and $message == null and ($words | length) == 1 and (($words.0 =~ '[*?]') or ($base | path join $words.0 | path exists)) {
-                error make { msg: $"($words.0) is a path here. To commit only it: cfg commit -m <message> ($words.0)   To commit everything under this name: cfg commit -m ($words.0)" }
+            # One word without -m is the message, and everything is committed under it. A word that is a
+            # config repository, a file or a directory in one, or a mask is far more likely a forgotten -m
+            # (quotes change nothing: the word arrives here without them), so it is asked to be said in full.
+            if not $paths and $message == null and ($words | length) == 1 {
+                let full = ($base | path join $words.0 | path expand)
+                if ($words.0 =~ '[*?]') or (($full | path exists) and (repoFromPath $full) != null) {
+                    error make { msg: $"($words.0) is a path here. To commit only it: cfg commit -m <message> ($words.0)   To commit everything under this name: cfg commit -m ($words.0)" }
+                }
             }
             let given = if $paths { $words | skip 1 } else if $message == null { [] } else { $words }
             let message = if $paths { $words.0 | if $in == "" { null } else { $in } } else { $message | default ($words | get -o 0) }
