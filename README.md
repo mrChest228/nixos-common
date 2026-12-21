@@ -28,15 +28,16 @@ alone; memory must not sit idle (reserved and never touched, or held by a file n
    units (`PrivateTmp`, `RuntimeDirectory`). Here: `/tmp/user-UID`, mode 700; per program is in `TODO.md`.
 5. **`/usr`, `/usr/local`, `/bin`, `/sbin`, `/lib`.** A second disk mounted in 1971 because the first one was full,
    copied by every distribution since; has nothing to do with users. One directory of programs is enough.
-   Here `/sbin`, `/lib` and `/usr/local` do not exist. `/usr` does, for one link, `/usr/bin/env`: thanks to every
-   fucking script that starts with `#!/usr/bin/env` instead of naming what it runs, the installer of half the
-   programs downloaded from the internet among them. `/usr/bin/sh`, `/usr/bin/python` and the like still fail.
-   The kernel opens the path after `#!` as it is written and does not look into `PATH`, so nothing but a file
-   at that very path helps. Rule for myself: never write `/usr` anywhere, only `/bin` and `/lib`; in a script,
-   `#!/bin/sh`, or `#!/usr/bin/env name` for anything else, while there is no other way.
+   Here `/sbin`, `/lib` and `/usr/local` do not exist. `/usr/bin` does, thanks to every fucking script that
+   starts with `#!/usr/bin/env` or `#!/usr/bin/python` instead of naming what it runs, the installer of half the
+   programs downloaded from the internet among them. The kernel opens the path after `#!` as it is written and
+   does not look into `PATH`, so nothing but a file at that very path helps: envfs (`sys/nixos/nix-ld.nix`) shows
+   in `/usr/bin` and `/bin` whatever `PATH` has. Rule for myself: never write `/usr` anywhere, only `/bin` and
+   `/lib`; in a script, `#!/bin/sh`, or `#!/usr/bin/env name` for anything else, while there is no other way.
 6. **`/lib64`.** The path of the loader, `/lib64/ld-linux-x86-64.so.2`, is written into every program built for
-   another distribution, with the word size of the processor in the name of a root directory. Stays while nix-ld
-   is on, with that one file in it.
+   another distribution. A directory per kind of library is reasonable: libraries of two word sizes cannot be
+   mixed. The name is not: they differ by architecture, not by "64", so it should have been `/lib-x86-64`.
+   Stays while nix-ld is on, with that one file in it.
 7. **`/bin/sh` and `#!/usr/bin/env`.** The first is compiled into libc (`system()`, `popen()`), so `/bin` exists for
    one link. The second exists because the kernel does not look an interpreter up in `PATH`, so every script names
    a program in a directory that is there for nothing else.
@@ -45,6 +46,6 @@ alone; memory must not sit idle (reserved and never touched, or held by a file n
 9. **`/run/user/UID`.** A directory `user` whose only purpose is one more level; `/run/user-UID` says the same.
    Compiled into systemd.
 10. **`/srv`, `/mnt`, `/media`, `/opt`.** Empty directories created "by the standard". On NixOS only `/srv` appears
-    (systemd's `home.conf`).
+    (systemd's `home.conf`). `/mnt` is the one I use, so it is created at boot (`sys/disks.nix`).
 11. **`/var/lib` puts the data of every service side by side**, one directory per service and nothing above it that
     says which data may sit next to which. Rights of the service's user are the only wall.

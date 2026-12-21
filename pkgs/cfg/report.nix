@@ -63,10 +63,41 @@
             if not ($DIFF_IGNORE | path exists) { return [ "flake.lock" ] }
             open --raw $DIFF_IGNORE | lines | each { |line| $line | str trim } | where { |line| $line != "" and not ($line | str starts-with "#") }
         }
-        # How much of one file's changes a report prints: a terminal and the journal are not for reading a whole
-        # file. Whatever is cut is counted, with the command that shows all of it. `files`: how many files of a
-        # commit get their lines when nobody asked for them (a commit without a known signature).
-        const PATCH_LIMIT = { places: 5, rows: 40, files: 5 }
+        # Which changed lines a command prints under a file, --diff (-d) of cfg status and cfg commit; the commands
+        # differ only in what they take when the flag is not given:
+        #   no     only the names of the files
+        #   short  what PATCH_LIMIT lets through
+        #   full   every changed line
+        const DIFF_MODES = [ no short full ]
+        def diffMode [given: any, default: string] {
+            let mode = ($given | default $default)
+            if $mode not-in $DIFF_MODES { error make { msg: $"--diff ($mode): one of ($DIFF_MODES | str join ', ')" } }
+            $mode
+        }
+        # How much of one file's changes "short" prints: a terminal and the journal are not for reading a whole
+        # file. `places`: how many separate places of a file. `run`: removed or added lines standing in a row
+        # (a new or a deleted file is one such run) are printed in full up to this many; of a longer run, the
+        # first and the last half, "..." between. Whatever is cut ends with the command that shows all of it.
+        # `files`: how many files of a commit get their lines when nobody asked for them (a commit without a
+        # known signature).
+        const PATCH_LIMIT = { places: 5, run: 8, files: 5 }
+        # rows of one place -> the same rows with every long run of "-" or of "+" lines shortened
+        def foldRuns [rows: list<record>] {
+            let sign = { |row| $row.text | str substring 0..0 | if $in in [ "+" "-" ] { $in } else { "" } }
+            let half = $PATCH_LIMIT.run // 2
+            mut out = []
+            mut run = []
+            for row in ($rows | append { number: "end", text: "" }) {
+                if ($run | is-not-empty) and ($row.number == "end" or (do $sign $row) != (do $sign $run.0)) {
+                    $out = $out ++ (if ($run | length) > $PATCH_LIMIT.run and (do $sign $run.0) != "" {
+                        ($run | take $half) ++ [ { number: "...", text: "" } ] ++ ($run | last $half)
+                    } else { $run })
+                    $run = []
+                }
+                $run = ($run | append $row)
+            }
+            $out
+        }
         # Git's patch text -> the changed lines by file path, as { number, text } rows: `number` is the line's
         # number in the new file ("" for a removed line), `text` starts with +, - or a space. Git's
         # "@@ -a,b +c,d @@" headers (b old lines from line a became d new lines from line c) only feed the
@@ -98,10 +129,8 @@
                 if ($rows | is-not-empty) { $places = ($places | append [ $rows ]) }
                 let hidden = if $full { 0 } else { [ 0 (($places | length) - $PATCH_LIMIT.places) ] | math max }
                 let shown = ($places | take (($places | length) - $hidden) | enumerate | each { |place|
-                    let over = if $full { 0 } else { [ 0 (($place.item | length) - $PATCH_LIMIT.rows) ] | math max }
-                    { over: $over, rows: ((if $place.index > 0 { [ { number: "...", text: "" } ] } else { [] })
-                        ++ ($place.item | take (($place.item | length) - $over))
-                        ++ (if $over > 0 { [ { number: "", text: $"[($over) more lines]" } ] } else { [] })) }
+                    let rows = if $full { $place.item } else { foldRuns $place.item }
+                    { over: (($place.item | length) - ($rows | where number != "..." | length)), rows: ((if $place.index > 0 { [ { number: "...", text: "" } ] } else { [] }) ++ $rows) }
                 })
                 let cut = $hidden > 0 or ($shown | any { |place| $place.over > 0 })
                 $files | upsert $path (($shown | each { |place| $place.rows } | flatten)
@@ -112,31 +141,102 @@
         def diffExcluded [] {
             diffIgnored | each { |glob| $":\(exclude,glob\)**/($glob)" }
         }
-        def commitPatch [repo: string, hash: string] {
+        def commitPatch [repo: string, hash: string, --full] {
             let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...(diffExcluded) | complete | get stdout)
-            patchRows $patch $"git show ($hash | str substring 0..7) --"
+            patchRows $patch $"git show ($hash | str substring 0..7) --" --full=$full
         }
         # the uncommitted changes under `specs` (paths inside the repository; none: all of it), new files included
-        def worktreePatch [repo: string, specs: list<string>] {
+        def worktreePatch [repo: string, specs: list<string>, --full] {
             let scope = (if ($specs | is-empty) { [ "." ] } else { $specs }) ++ (diffExcluded)
             let tracked = (gitSafe $repo -c core.quotePath=false --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout)
             let added = (gitSafe $repo -c core.quotePath=false ls-files --others --exclude-standard -z -- ...$scope | complete | get stdout | split row (char nul) | where { |path| $path != "" } | each { |path|
                 gitSafe $repo -c core.quotePath=false --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout
             } | str join)
-            patchRows ($tracked + $added) "" --full
+            patchRows ($tracked + $added) "cfg status -d full" --full=$full
         }
-        # `text` with only what differs from `other` in `color`: the characters the two lines share at the start
-        # and at the end stay plain
-        def markDifference [text: string, other: string, color: string] {
-            let a = ($text | split chars)
-            let b = ($other | split chars)
+        # ---- How a line of a file is printed ----
+        # Rules, the same in every report:
+        #   1. A line is coloured only where it differs from the line it replaced; a new or removed line, whole.
+        #   2. Inside such a difference a space is a gray dot and a tab a gray arrow on the dim colour of the
+        #      change: a difference made of spaces alone would otherwise show nothing. Spaces of a wholly new
+        #      or removed line stay spaces, they are not what changed.
+        #   3. Spaces and tabs at the end of a changed line are dots and arrows on dim red, whoever changed them.
+        #   4. A character that must not reach the terminal or cannot be seen is printed as its code on dim
+        #      magenta: \x1b (control), \u{200b} (no width), \u{a0} (poses as a space). A letter of another
+        #      alphabet that looks Latin, inside a word with Latin letters, keeps its shape on the same magenta.
+        const TEXT_MARK = { gray: (ansi --escape '90m'), trail: (ansi --escape '48;5;52m'), special: (ansi --escape '38;5;219;48;5;53m') }
+        const LOOKALIKE = '[аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅαονρΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]'
+        def dimBackground [color: string] {
+            if $color == $REPORT_COLOR.green { ansi --escape '48;5;22m' } else if $color == $REPORT_COLOR.yellow { ansi --escape '48;5;58m' } else { $TEXT_MARK.trail }
+        }
+        # the code a character is printed as (rule 4), null for an ordinary one
+        def charCode [char: string] {
+            let bytes = ($char | into binary | encode hex | str lowercase)
+            if $char =~ '[\x00-\x08\x0a-\x1f\x7f-\x9f]' { return ('\x' + ($bytes | str substring (-2)..)) }
+            if $char !~ '[\u{a0}\u{ad}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{2064}\u{feff}]' { return null }
+            # UTF-8 of two or three bytes back to the number of the character
+            let b = ($char | into binary | into int --endian big)
+            let number = if ($bytes | str length) == 4 { (($b // 256) mod 32) * 64 + ($b mod 64) } else { (($b // 65536) mod 16) * 4096 + ((($b // 256) mod 64) * 64) + ($b mod 64) }
+            '\u{' + ($number | format number | get lowerhex | str replace "0x" "") + '}'
+        }
+        # indexes of the letters that pose as Latin: a look-alike in a word that has Latin letters too
+        def posingLetters [chars: list<string>] {
+            mut found = []
+            mut word = []
+            for entry in ($chars | enumerate | append { index: -1, item: " " }) {
+                if $entry.item =~ '^\p{L}$' { $word = ($word | append $entry); continue }
+                if ($word | any { |letter| $letter.item =~ '^[A-Za-z]$' }) { $found = $found ++ ($word | where { |letter| $letter.item =~ $LOOKALIKE } | get index) }
+                $word = []
+            }
+            $found
+        }
+        # where `a` differs from `b`, as { from, to } in a: what is left without the characters the two lines
+        # share at the start and at the end
+        def diffRange [a: list<string>, b: list<string>] {
             let most = ([ ($a | length) ($b | length) ] | math min)
             mut head = 0
             while $head < $most and ($a | get $head) == ($b | get $head) { $head += 1 }
             mut tail = 0
             while $tail < ($most - $head) and ($a | get (($a | length) - 1 - $tail)) == ($b | get (($b | length) - 1 - $tail)) { $tail += 1 }
-            let middle = (($a | length) - $head - $tail)
-            $"($a | take $head | str join)($color)($a | skip $head | take $middle | str join)($REPORT_COLOR.reset)($a | skip ($head + $middle) | str join)"
+            { from: $head, to: (($a | length) - $tail) }
+        }
+        # characters `from`..<`to` of a line in one colour. changed: they are a part of a difference (rule 2)
+        def paintPiece [chars: list<string>, from: int, to: int, color: string, changed: bool, posing: list<int>] {
+            let piece = ($chars | skip $from | take ($to - $from))
+            let text = ($piece | str join)
+            if $text == "" { return "" }
+            let simple = if $changed { $text =~ '^[\x21-\x7e]*$' } else { $text =~ '^[\x09\x20-\x7e]*$' }
+            if $simple { return (if $color == "" { $text } else { $"($color)($text)($REPORT_COLOR.reset)" }) }
+            $piece | enumerate | each { |char|
+                let code = if ($from + $char.index) in $posing { $char.item } else { charCode $char.item }
+                if $code != null { $"($TEXT_MARK.special)($code)($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == " " { $"($TEXT_MARK.gray)(glyph "·" ".")($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == "\t" { $"(dimBackground $color)($TEXT_MARK.gray)(glyph "→" ">")($REPORT_COLOR.reset)"
+                } else if $color == "" { $char.item } else { $"($color)($char.item)($REPORT_COLOR.reset)" }
+            } | str join
+        }
+        # A line of a file ready to print. spans: [ { from, to, color } ], the differences, in order and not
+        # overlapping; the rest is printed in --base (default: the terminal's own colour).
+        # --dots: rule 2, for a line compared with the one it replaced. --trail: rule 3, for a changed line.
+        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail] {
+            let chars = ($text | split chars)
+            let length = ($chars | length)
+            let kept = if $trail { $text | str replace --regex '[ \t]+$' "" | split chars | length } else { $length }
+            let posing = if $text =~ $LOOKALIKE { posingLetters $chars } else { [] }
+            mut out = ""
+            mut at = 0
+            # a line changed from its first character to its last is a new line: rule 2 is for a part of a line
+            let dots = $dots and ($spans | any { |span| $span.from > 0 or $span.to < $kept })
+            for span in $spans {
+                let from = ([ $span.from $kept ] | math min)
+                let to = ([ $span.to $kept ] | math min)
+                $out += (paintPiece $chars $at $from $base false $posing)
+                $out += (paintPiece $chars $from $to $span.color $dots $posing)
+                $at = $to
+            }
+            $out += (paintPiece $chars $at $kept $base false $posing)
+            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { glyph "→" ">" } else { glyph "·" "." } } | str join)
+            if $tail == "" { $out } else { $"($out)($TEXT_MARK.trail)($TEXT_MARK.gray)($tail)($REPORT_COLOR.reset)" }
         }
         # row index -> the text of the row it replaces or is replaced by: n removed lines directly followed by n added ones
         def replacedRows [rows: list<record>] {
@@ -161,20 +261,34 @@
             }
             $pairs
         }
-        # a changed line is coloured only where it differs from the line it replaces; a new or removed line, whole
-        # `indent`: where the rows start; every report puts them 3 columns deeper than the file they belong to
+        # the characters of a line without the spaces and tabs at its end: those are never a part of a
+        # difference, rule 3 shows them
+        def lineChars [text: string] {
+            $text | str replace --regex '[ \t]+$' "" | split chars
+        }
+        # Rows of patchRows: the line's number, then +, - or a space right before the text, so that the
+        # indentation is seen as it is. `indent`: where the rows start; "..." between two places starts there
+        # too and takes no part in the width of the numbers.
         def printHunkRows [rows: list<record>, indent: string] {
             let width = ($rows | where number != "..." | each { |row| $row.number | str length } | append 1 | math max)
             let pairs = (replacedRows $rows)
             for entry in ($rows | enumerate) {
+                let text = $entry.item.text
                 if $entry.item.number == "..." { print $"($indent)($REPORT_COLOR.darkGray)...($REPORT_COLOR.reset)"; continue }
-                let text = (cleanDiagnostic $entry.item.text)
-                let color = if ($text | str starts-with "+") { $REPORT_COLOR.green } else if ($text | str starts-with "-") { $REPORT_COLOR.red } else if ($text | str starts-with "[") { $REPORT_COLOR.darkGray } else { $REPORT_COLOR.reset }
+                let number = $"($indent)($REPORT_COLOR.darkGray)($entry.item.number | fill --alignment right --width $width)($REPORT_COLOR.reset) "
+                if ($text | str starts-with "[") { print $"($number)($REPORT_COLOR.darkGray)($text)($REPORT_COLOR.reset)"; continue }
+                let sign = ($text | str substring 0..0)
+                let body = ($text | str substring 1..)
+                let color = if $sign == "+" { $REPORT_COLOR.green } else if $sign == "-" { $REPORT_COLOR.red } else { "" }
                 let other = ($pairs | get -o ($entry.index | into string))
-                let shown = if $other == null { $"($color)($text)($REPORT_COLOR.reset)" } else {
-                    $"($color)($text | str substring 0..0)($REPORT_COLOR.reset)(markDifference ($text | str substring 1..) (cleanDiagnostic $other | str substring 1..) $color)"
+                let shown = if $color == "" {
+                    paintLine $body []
+                } else if $other == null {
+                    paintLine $body [] --base $color --trail
+                } else {
+                    paintLine $body [ (diffRange (lineChars $body) (lineChars ($other | str substring 1..)) | insert color $color) ] --dots --trail
                 }
-                print $"($indent)($REPORT_COLOR.darkGray)($entry.item.number | fill --alignment right --width $width)($REPORT_COLOR.reset) ($shown)"
+                print $"($number)($color)($sign)($REPORT_COLOR.reset)($shown)"
             }
         }
         # A merged file with Git's conflict markers (diff3 style) -> { rows, remotePath, localPath }.
@@ -251,8 +365,16 @@
             let files = ($stages | get path | uniq | where { |path| $twice | all { |remark| $path not-in ($remark.paths | skip 1) } } | each { |path|
                 let sides = ($stages | where path == $path | get side)
                 let names = ($twice | where { |remark| $remark.paths.0 == $path } | get -o 0.paths)
-                let text = if "2" in $sides and "3" in $sides { gitSafe $repo cat-file blob $"($fields.0):($path)" | complete | get stdout } else { "" }
-                { path: $path, sides: $sides, remoteName: ($names | get -o 1 | default ""), localName: ($names | get -o 2 | default ""), remark: ($remarks | where { |remark| $path in $remark.paths } | get -o 0.text | default "") } | merge (conflictBlocks $text)
+                let entry = { path: $path, sides: $sides, remoteName: ($names | get -o 1 | default ""), localName: ($names | get -o 2 | default ""), remark: ($remarks | where { |remark| $path in $remark.paths } | get -o 0.text | default "") }
+                if "2" in $sides and "3" in $sides {
+                    $entry | merge (conflictBlocks (gitSafe $repo cat-file blob $"($fields.0):($path)" | complete | get stdout))
+                } else {
+                    # one side deleted the file: the other side's file, whole, as one block
+                    let side = if "2" in $sides { "remote" } else { "local" }
+                    let text = (gitSafe $repo cat-file blob $"(if $side == "remote" { $remote } else { $local }):($path)" | complete | get stdout)
+                    let lines = if ($text | describe) == "string" and not ($text | str contains (char nul)) { $text | lines } else { [] }
+                    $entry | merge { remotePath: "", localPath: "", rows: (if ($lines | is-empty) { [] } else { [ ({ kind: "block", numbers: { remote: 1, local: 1 }, before: [], remote: [], local: [] } | upsert $side $lines) ] }) }
+                }
             })
             { files: $files, remote: $remote, local: $local }
         }
@@ -277,29 +399,65 @@
             if ($actions | is-empty) { return ($file.remark | str replace --regex '^CONFLICT \([^)]*\): ' "") }
             $"($CONFLICT_SIDES.1.color)remote:($REPORT_COLOR.reset) ($actions.0)  ($CONFLICT_SIDES.2.color)local:($REPORT_COLOR.reset) ($actions.1)"
         }
-        # Rows of conflictBlocks. Two numbers before every line, remote's and the local one, each in the colour
-        # of its side; "-" where that version has no such line.
-        def printConflictRows [rows: list<record>, indent: string] {
-            let width = ($rows | where kind != "gap" | each { |row| [ $row.numbers.remote $row.numbers.local ] } | flatten | append 1 | math max | into string | str length)
-            let cell = { |number: any, color: string|
-                if $number == null { $"($REPORT_COLOR.darkGray)('-' | fill --alignment right --width $width)($REPORT_COLOR.reset)" } else { $"($color)($number | fill --alignment right --width $width)($REPORT_COLOR.reset)" }
+        # how many lines of one version of a block are printed whole; a longer one shows this many, half at its
+        # start and half at its end, with "..." between
+        const BLOCK_LINES = 8
+        # What the two sides took out of a line of the old version, as spans for paintLine: remote's part in
+        # remote's colour, the local part in the local one, what both took out in red.
+        # A range is { from, to } in the line; a side that left the line as it was has from == to.
+        def removedSpans [length: int, remote: record, local: record] {
+            [ 0 $length $remote.from $remote.to $local.from $local.to ] | uniq | sort | window 2 | each { |piece|
+                let byRemote = $piece.0 >= $remote.from and $piece.1 <= $remote.to
+                let byLocal = $piece.0 >= $local.from and $piece.1 <= $local.to
+                let color = if $byRemote and $byLocal { $REPORT_COLOR.red } else if $byRemote { $CONFLICT_SIDES.1.color } else if $byLocal { $CONFLICT_SIDES.2.color } else { null }
+                if $color == null { null } else { { from: $piece.0, to: $piece.1, color: $color } }
+            } | compact
+        }
+        # Rows of conflictBlocks. Two columns of numbers before every line: remote's, then the local one, each
+        # as wide as its own numbers and in the colour of its side; "-" where that version has no such line.
+        # A block is printed as the old lines ("-" in both columns), then remote's, then the local ones. A line
+        # is compared with the old line at the same place when the side kept the number of lines; otherwise
+        # the side replaced the block as a whole. "..." stands at the start of the row, outside the columns.
+        # --full: no version of a block is shortened.
+        def printConflictRows [rows: list<record>, indent: string, --full] {
+            let numbered = ($rows | where kind != "gap")
+            let widths = {
+                remote: ($numbered | each { |row| $row.numbers.remote + ($row.remote? | default [] | length) } | append 1 | math max | into string | str length)
+                local: ($numbered | each { |row| $row.numbers.local + ($row.local? | default [] | length) } | append 1 | math max | into string | str length)
             }
+            # the two columns of one row; a side without a number there gets "-"
+            let columns = { |remote: any, local: any|
+                [ [ $remote $widths.remote $CONFLICT_SIDES.1.color ] [ $local $widths.local $CONFLICT_SIDES.2.color ] ] | each { |cell|
+                    $"(if $cell.0 == null { $REPORT_COLOR.darkGray } else { $cell.2 })($cell.0 | default '-' | fill --alignment right --width $cell.1)($REPORT_COLOR.reset)"
+                } | str join " "
+            }
+            let gap = $"($indent)($REPORT_COLOR.darkGray)...($REPORT_COLOR.reset)"
             for row in $rows {
-                if $row.kind == "gap" {
-                    print $"($indent)($REPORT_COLOR.darkGray)...($REPORT_COLOR.reset)"
-                } else if $row.kind == "plain" {
-                    print $"($indent)(do $cell $row.numbers.remote $CONFLICT_SIDES.1.color) (do $cell $row.numbers.local $CONFLICT_SIDES.2.color)        (cleanDiagnostic $row.text)"
-                } else {
-                    for side in $CONFLICT_SIDES {
-                        let lines = ($row | get $side.name)
-                        # a line is compared with the one it replaced when the block kept its number of lines
-                        let paired = $side.name != "before" and ($lines | length) == ($row.before | length)
-                        for line in ($lines | enumerate) {
-                            let remote = if $side.name == "remote" { $row.numbers.remote + $line.index } else { null }
-                            let local = if $side.name == "local" { $row.numbers.local + $line.index } else { null }
-                            let text = (cleanDiagnostic $line.item)
-                            let shown = if $paired { markDifference $text (cleanDiagnostic ($row.before | get $line.index)) $side.color } else { $"($side.color)($text)($REPORT_COLOR.reset)" }
-                            print $"($indent)(do $cell $remote $CONFLICT_SIDES.1.color) (do $cell $local $CONFLICT_SIDES.2.color) ($side.color)($side.name | fill --width 6)($REPORT_COLOR.reset) ($shown)"
+                if $row.kind == "gap" { print $gap; continue }
+                if $row.kind == "plain" { print $"($indent)(do $columns $row.numbers.remote $row.numbers.local)  (paintLine $row.text [])"; continue }
+                for side in $CONFLICT_SIDES {
+                    let lines = ($row | get $side.name)
+                    let count = ($lines | length)
+                    let half = $BLOCK_LINES // 2
+                    for line in ($lines | enumerate) {
+                        if not $full and $count > $BLOCK_LINES and $line.index >= $half and $line.index < ($count - $half) {
+                            if $line.index == $half { print $gap }
+                            continue
+                        }
+                        let chars = (lineChars $line.item)
+                        let whole = { from: 0, to: ($chars | length) }
+                        if $side.name == "before" {
+                            # what a side made of this line: its line at the same place, or nothing of it is left
+                            let ranges = ([ remote local ] | each { |name|
+                                let theirs = ($row | get $name)
+                                if ($theirs | length) == $count { diffRange $chars (lineChars ($theirs | get $line.index)) } else { $whole }
+                            })
+                            print $"($indent)(do $columns null null)  (paintLine $line.item (removedSpans $whole.to $ranges.0 $ranges.1))"
+                        } else {
+                            let number = ($row.numbers | get $side.name) + $line.index
+                            let spans = if $count == ($row.before | length) { [ (diffRange $chars (lineChars ($row.before | get $line.index)) | insert color $side.color) ] } else { [ ($whole | insert color $side.color) ] }
+                            let cells = if $side.name == "remote" { do $columns $number null } else { do $columns null $number }
+                            print $"($indent)($cells)  (paintLine $line.item $spans --dots=($count == ($row.before | length)) --trail)"
                         }
                     }
                 }
@@ -321,7 +479,7 @@
             }
             if $kept {
                 print $"($REPORT_INDENT.item)($REPORT_COLOR.yellowBold)left in the files for you: edit them, then git add <file> and git rebase --continue; cfg sync pushes the result($REPORT_COLOR.reset)"
-                print $"($REPORT_INDENT.item)($REPORT_COLOR.darkGray)cfg status --diff shows what is left; git rebase --abort gives up($REPORT_COLOR.reset)"
+                print $"($REPORT_INDENT.item)($REPORT_COLOR.darkGray)cfg status -d full shows what is left; git rebase --abort gives up($REPORT_COLOR.reset)"
             }
         }
         # a conflict travels through `error make` as its last line, so that every caller may show it in the same way
@@ -335,12 +493,12 @@
         }
         # one row per file: status from --name-status, +added/-deleted lines from --numstat (same order; "-" for binary);
         # --mtime adds the worktree modification time (local commits only, fetched files carry the pull time);
-        # --patch puts the file's changed lines under its row
-        def printCommitFiles [repo: string, hash: string, --mtime, --patch] {
+        # --diff: the file's changed lines under its row, see DIFF_MODES
+        def printCommitFiles [repo: string, hash: string, --mtime, --diff: string = "no"] {
             let rows = (gitSafe $repo diff-tree --no-commit-id -r --name-status -M -C --root $hash | complete | get stdout | lines)
             let stats = (gitSafe $repo diff-tree --no-commit-id -r --numstat -M -C --root $hash | complete | get stdout | lines)
-            let all = if $patch { commitPatch $repo $hash } else { {} }
-            let hunks = ($all | transpose path rows | take $PATCH_LIMIT.files | reduce --fold {} { |file, kept| $kept | insert $file.path $file.rows })
+            let all = if $diff == "no" { {} } else { commitPatch $repo $hash --full=($diff == "full") }
+            let hunks = ($all | transpose path rows | take (if $diff == "full" { $all | columns | length } else { $PATCH_LIMIT.files }) | reduce --fold {} { |file, kept| $kept | insert $file.path $file.rows })
             let silent = ($all | columns | length) - ($hunks | columns | length)
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
@@ -360,7 +518,7 @@
             if $silent > 0 { print $"($REPORT_INDENT.detail)($REPORT_COLOR.darkGray)[the lines of ($silent) more files: git -C ($repo) show ($hash | str substring 0..7)]($REPORT_COLOR.reset)" }
         }
         # with lock changes a commit gets two blocks, "Inputs:" then "Files:", both at the file indent
-        def printCommitDetails [repo: string, hash: string, --mtime, --patch] {
+        def printCommitDetails [repo: string, hash: string, --mtime, --diff: string = "no"] {
             let changes = (commitFlakeInputs $repo $hash).changes
             if ($changes | is-not-empty) {
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Inputs:($REPORT_COLOR.reset)"
@@ -368,7 +526,7 @@
                 print ""
                 print $"($REPORT_INDENT.detail)($REPORT_COLOR.section)Files:($REPORT_COLOR.reset)"
             }
-            printCommitFiles $repo $hash --mtime=$mtime --patch=$patch
+            printCommitFiles $repo $hash --mtime=$mtime --diff $diff
         }
         # A commit's message after who signed it: a known host in blue, UNSIGNED or UNKNOWN KEY in red. The name
         # comes from the signature. cfg also starts its messages with "HOST: " for the readers of GitHub: when that
@@ -387,12 +545,13 @@
             }
         }
         # A commit not signed by a known host always shows its lines.
-        def printHistoryCommit [repo: string, letter: string, commit: record, --mtime] {
+        # --diff: asked for by the user; without it only a commit without a known signature shows its lines
+        def printHistoryCommit [repo: string, letter: string, commit: record, --mtime, --diff: string] {
             let mark = (changeMark (if $letter == "A" { "N" } else { $letter }))
             let signer = (commitSigners $repo [ $commit.hash ] | get -o $commit.hash)
             print $"($REPORT_INDENT.item)($mark.color)($mark.text)  ($REPORT_COLOR.magenta)($commit.hash | str substring 0..7)($REPORT_COLOR.reset) (commitTitle $signer $commit.subject $mark.color)  ($REPORT_COLOR.darkGray)($commit.date)($REPORT_COLOR.reset)"
             let untrusted = $signer != null and not $signer.known
-            printCommitDetails $repo $commit.hash --mtime=$mtime --patch=$untrusted
+            printCommitDetails $repo $commit.hash --mtime=$mtime --diff ($diff | default (if $untrusted { "short" } else { "no" }))
         }
         # renamed (~) or only rehashed (no mark) commit, both yellow: historyDiff found the same tree under the new hash, so only the lock changes are listed
         def printRewrittenCommit [repo: string, letter: string, event: record] {
@@ -421,7 +580,8 @@
             printSectionHeading "local"
             printLocalFiles $files
             for commit in $commits {
-                printHistoryCommit $repo "A" $commit --mtime
+                # cfg commit --diff: the lines of what it commits and pushes
+                printHistoryCommit $repo "A" $commit --mtime --diff ($env.CFG_COMMIT_DIFF? | default null)
             }
         }
         # Text of a file, a commit message or a file name, safe to print: a control character (an escape sequence

@@ -1,19 +1,24 @@
 { vars }:
 ''
-        # Usage: cfg commit [message] [--host (-h) <host|cur|com>] [--all (-a)] [--single (-s)] [--no-add (-n)]
+        # Usage: cfg commit [message] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d) <no|short|full>]
         #        cfg commit -m <message> <paths...>   only these files and directories (cfg status lists what changed)
-        # The commit is made without a question, so it prints no changed lines: cfg status --diff shows them before.
+        # --diff is "no" unless given: the commit is made without a question, so the lines would be shown when
+        # nothing can be done about them. cfg status -d short shows them before, cfg status -1 the commit after.
         # What stops the sync before the commit (a conflict with remote, remote changes to files that stay
         # uncommitted) does not stop the commit: it is made and kept here until cfg sync.
-        def "main commit" [...words: string, --message(-m): string, --host(-h): string, --all(-a), --single(-s), --no-add(-n), --no-lock, --paths] {
+        def "main commit" [...words: string, --message(-m): string, --host(-h): string, --all(-a), --single(-s), --no-add(-n), --diff(-d): string, --no-lock, --paths] {
             if $all and $single { error make { msg: "--all and --single can't be used together" } }
+            let diff = (diffMode $diff "no")
+            let base = if $host == null { $env.PWD } else { hostRepo $host }
             # --paths: how the command passes its arguments to itself under the locks, the message first ("": none)
             if not $paths and $message == null and ($words | length) > 1 { error make { msg: "several arguments: give the message with -m, the rest are the paths to commit" } }
-            # one word is the message; a path there is a forgotten -m, and would commit everything under that name
-            if not $paths and $message == null and ($words | length) == 1 and ($words.0 | path expand | path exists) { error make { msg: $"($words.0) is a path: cfg commit -m <message> ($words.0)" } }
+            # One word without -m is the message, and everything is committed under it. A word that is a file,
+            # a directory or a mask here is far more likely a forgotten -m, so it is asked to be said in full.
+            if not $paths and $message == null and ($words | length) == 1 and (($words.0 =~ '[*?]') or ($base | path join $words.0 | path exists)) {
+                error make { msg: $"($words.0) is a path here. To commit only it: cfg commit -m <message> ($words.0)   To commit everything under this name: cfg commit -m ($words.0)" }
+            }
             let given = if $paths { $words | skip 1 } else if $message == null { [] } else { $words }
             let message = if $paths { $words.0 | if $in == "" { null } else { $in } } else { $message | default ($words | get -o 0) }
-            let base = if $host == null { $env.PWD } else { hostRepo $host }
             let paths = ($given | each { |path| $base | path join $path | path expand })
             let target = (currentRepo $host --single=$single)
             let common = "${vars.configPath}/common"
@@ -30,10 +35,13 @@
                     (if $all { [ "--all" ] } else { [] })
                     (if $single { [ "--single" ] } else { [] })
                     (if $no_add { [ "--no-add" ] } else { [] })
+                    [ "--diff" $diff ]
                 ] | flatten)
                 withRepoLocks wait "cfg commit" $touched commit --no-lock --paths ...$flags -- ($message | default "") ...$paths
             }
             checkNoForeign
+            # read by printLocalDiff, which prints the commits made and pushed here
+            if $diff != "no" { $env.CFG_COMMIT_DIFF = $diff }
             let msg = (buildMessage $message)
             # with paths, a repository none of them is in commits nothing
             let specs = { |repo: string| if ($paths | is-empty) { null } else { $picked | get -o $repo | default [] } }

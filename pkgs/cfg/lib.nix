@@ -79,17 +79,51 @@
             }
             $files
         }
-        # the paths as given on a command line -> { repo: [ paths inside it ] }. A relative path is looked up
-        # from where the command runs, or from the repository named by --host: cfg commit -h com -m fix sys/nix.nix
+        # the paths as given on a command line -> { repo: [ what Git is asked for inside it ] }. A relative path
+        # is looked up from where the command runs, or from the repository named by --host:
+        # cfg commit -h com -m fix sys/nix.nix
+        # config, config/ and config/* are the same directory with all that is in it. A mask (*.nix, sys/*.nix)
+        # is left to Git, with the meaning it has in a shell: * does not go into directories, ** does.
         def pathSpecs [paths: list<string>, host?: string] {
             let base = if $host == null { $env.PWD } else { hostRepo $host }
             $paths | reduce --fold {} { |path, found|
-                let full = ($base | path join $path | path expand)
+                let plain = ($path | str replace --regex '(.)/\*?$' '$1')
+                let full = ($base | path join $plain | path expand)
                 let repo = (repoFromPath $full)
                 if $repo == null { error make { msg: $"($path): not inside a config repository" } }
                 let root = ($repo | path expand)
-                $found | upsert $repo (($found | get -o $repo | default []) | append (if $full == $root { "." } else { $full | path relative-to $root }))
+                let inside = if $full == $root { "." } else { $full | path relative-to $root }
+                $found | upsert $repo (($found | get -o $repo | default []) | append (if $inside =~ '[*?\[]' { $":\(glob\)($inside)" } else { $inside }))
             }
+        }
+        # Words of a command line for a command that takes a number like -2, which Nushell reads as a flag it
+        # does not know. valued: { name: [ --long -l ] } for the flags followed by a value, switches: the same
+        # for those without one. -> { words, back: the number without its minus or null, <name>: value or true }
+        def readArguments [args: list<string>, valued: record, switches: record] {
+            let names = { |forms: record, arg: string| $forms | transpose name forms | where { |flag| $arg in $flag.forms } | get -o 0.name }
+            mut found: record = { words: [], back: null }
+            mut literal = false
+            mut i = 0
+            while $i < ($args | length) {
+                let arg = ($args | get $i)
+                if $literal or not ($arg | str starts-with "-") {
+                    $found = ($found | upsert words ($found.words | append $arg))
+                } else if $arg == "--" {
+                    $literal = true
+                } else if $arg =~ '^-\d+$' {
+                    $found = ($found | upsert back ($arg | str substring 1.. | into int))
+                } else if (do $names $valued $arg) != null {
+                    $i += 1
+                    if $i >= ($args | length) { error make { msg: $"($arg) needs a value" } }
+                    $found = ($found | upsert (do $names $valued $arg) ($args | get $i))
+                } else if (do $names $switches $arg) != null {
+                    $found = ($found | upsert (do $names $switches $arg) true)
+                } else {
+                    error make { msg: $"($arg): no such flag" }
+                }
+                $i += 1
+            }
+            $found
         }
         # specs: null commits every change; a list of paths inside the repository commits only them (none:
         # nothing), whatever else is changed or staged
@@ -106,8 +140,33 @@
             if $committed {
                 requireHostKey
                 if ($specs | is-empty) { silent { gitSafe $repo commit -m $message } } else { silent { gitSafe $repo commit -m $message --only -- ...$specs } }
+            } else if ($specs | is-empty) and (acceptUnsignedHead $repo) {
+                return { files: $files, committed: true, hash: (gitOut $repo rev-parse HEAD) }
             }
             { files: (if ($specs | is-empty) { $files } else { worktreeFiles $repo }), committed: $committed, hash: (if $committed { gitOut $repo rev-parse HEAD } else { "" }) }
+        }
+        # cfg commit with nothing to commit. A commit without files is made in one case only: the last commit
+        # of the branch has no known signature (made by plain git, or by a host whose key is not known here).
+        # The empty commit of this host on top signs the history under it, in this branch, for every other host.
+        # Asked in a terminal, after the commit is shown; a signed last commit needs nothing, so nothing repeats.
+        def acceptUnsignedHead [repo: string] {
+            if not (signersKnown) { return false }
+            let head = (gitSafe $repo rev-parse -q --verify HEAD | complete | get stdout | str trim)
+            if $head == "" { return false }
+            let signer = (commitSigners $repo [ $head ] | get -o $head)
+            if $signer == null or $signer.known { return false }
+            printRepoHeading $repo
+            printBranchHeading (repoBranch $repo)
+            printHistoryCommit $repo "A" (historyCommits $repo [ $head ] | get 0) --diff short
+            if not (is-terminal --stdin) {
+                print -e $"($REPORT_COLOR.yellowBold)($repo): the last commit has no known signature; cfg commit in a terminal signs the history under it($REPORT_COLOR.reset)"
+                return false
+            }
+            let reply = (input "Nothing to commit. Sign the history under this commit? [y/N]: " | str lowercase)
+            if $reply not-in [ "y" "ye" "yes" ] or not (confirmHuman "sign the history?") { return false }
+            requireHostKey
+            gitSafe $repo commit --quiet --allow-empty -m $"${vars.host}: accepted ($head | str substring 0..7)"
+            true
         }
         # --local: the sync before the commit was stopped, so nothing is pushed
         def commitAndPush [repo: string, message: string, remoteDiff?: record, --specs: any, --no-add, --local] {

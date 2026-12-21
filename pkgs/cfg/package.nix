@@ -2,33 +2,14 @@
 # Runs as root under per-repository locks; started by a user it re-runs itself through sudo.
 # Installed and given a sudo rule by sys/config/packages+security.nix, cfg-sync/cfg-perms units in sys/config/services.nix (cfg-sync runs `cfg sync --quiet`).
 # Called by update, rebuild and reconf for commits and permissions.
-# Usage:
-#   cfg commit [message] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] — commit and push changes
-#   cfg commit -m <message> <paths...> — commit and push only these files and directories
-#     no question is asked: cfg status --diff shows the lines before; nothing to commit makes no commit (the push still runs)
-#   cfg status [paths...] [--host (-h) <host|cur|com|path>] [--all (-a)] [--diff (-d)] — what is changed and not committed;
-#     --diff adds the changed lines with their numbers (the three versions for a file with a conflict), except the files of programs.cfg.diffIgnore
-#   cfg rename <message> [n] [--host (-h) <host|cur|com|path>] [--single (-s)] [--help] — rename this or an earlier commit
-#     n is negative; omitted/-0 renames HEAD and -1 renames its parent; message and n may come in either order
-#   cfg sync [--host (-h) <host|cur|com|path>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)] — fetch, rebase and push; the only command that may confirm
-#     a rewritten history or commits without a known signature, and the only one that leaves a conflict in the files to be resolved
-#   cfg perms — repair config repository permissions
-#   cfg hold [.|path|repo|all|com|cur] — pause cfg fetch/push; local commits and renames still work.
-#     No target: the repository of the current directory. A hold is not the command lock: --no-lock does not bypass it
-#   cfg hold-list — the held repositories, by whom and since when
-#   cfg unhold [.|path|repo|all|com|cur] — resume cfg fetch/push
-# Examples:
-#   cfg commit "niri: blur"
-#   cfg status sys hm/niri.nix --diff
-#   cfg commit -m "niri: blur" hm/niri.nix
-#   cfg commit -h com -m "nix: gc" sys/nix.nix   # from any directory: with --host a relative path starts in that repository
-#   cfg status -h ~/work/nixos-common --diff     # --host is a name or a path inside a repository
-#   cfg rename "niri: blur"
-#   cfg rename "niri: blur" -1   # rename the commit before the last one
-#   cfg rename -1 "niri: blur"   # the same
-#   cfg sync --host cur
-#   cfg hold                   # hold the repository I am in
-#   cfg sync --branch server   # that branch in every repo that has it, no checkout
+# Every command with its flags and examples: README.md in this directory. In short:
+#   cfg status [paths...] [-N [-b <branch>]] [-d <no|short|full>]   what is not committed, or the commit N back
+#   cfg commit [message] | -m <message> <paths...>                  sync, commit, sign, push
+#   cfg rename <message> [-N]                                       rename the last commit or the one N before it
+#   cfg sync [-b <branch>] [-a] [-q]                                fetch, rebase, push
+#   cfg hold | unhold [target], cfg hold-list                       pause and resume fetch/push of a repository
+#   cfg perms                                                       repair owners and modes
+# --host (-h) <name|cur|com|path> picks the repository in every one of them.
 { lib, pkgs, vars, com, cur }:
 let
     scripts = import ../_lib.nix { inherit lib pkgs vars com; };

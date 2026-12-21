@@ -1,17 +1,44 @@
 { vars }:
 ''
-        # Usage: cfg status [paths...] [--host (-h) <host|cur|com>] [--all (-a)] [--diff (-d)]
-        # What is changed and not committed: under the given files and directories, else in the repository of
-        # --host, else in the one the current directory is in, else in this host's. --all: in every repository.
-        # --diff: the changed lines too, as cfg sync prints them for a commit it does not trust; a file with a conflict
-        # shows its three versions. Asked for by hand, so nothing is cut. Reads only: no lock, no network.
+        # cfg status: what is changed and not committed: under the given files and directories, else in the
+        # repository of --host, else in the one the current directory is in, else in this host's. --all: in every repository.
+        # cfg status -N: the commit N back from the end of the branch (-1 is the last one), with its lock
+        # changes and files; --branch: of that branch instead of the checked-out one.
+        # --diff: the changed lines too (DIFF_MODES); a file with a conflict shows its three versions.
+        # "no" unless given for what is not committed, "short" for a commit. Reads only: no lock, no network.
+        const STATUS_USAGE = "Usage: cfg status [paths...] [-N] [--branch (-b) <branch>] [--host (-h) <host|cur|com|path>] [--all (-a)] [--diff (-d) <no|short|full>]"
         # the branch being rebased has no HEAD of its own until the rebase ends
         def statusBranch [repo: string] {
             let branch = (repoBranch $repo)
             if $branch != "" { return $branch }
             try { open --raw ([ (gitDirectory $repo) "rebase-merge" "head-name" ] | path join) | str trim | str replace "refs/heads/" "" } catch { "no branch" }
         }
-        def "main status" [...paths: string, --host(-h): string, --all(-a), --diff(-d)] {
+        # one commit of each repository: `back` commits from the end of `branch` (null: the checked-out one)
+        def statusCommit [repos: list<string>, back: int, branch: any, diff: string] {
+            if $back < 1 { error make { msg: "-0 is what is not committed: cfg status" } }
+            for repo in $repos {
+                let name = ($branch | default (statusBranch $repo))
+                let found = (gitSafe $repo rev-parse -q --verify $"($branch | default HEAD)~($back - 1)^{commit}" | complete)
+                printRepoHeading $repo
+                printBranchHeading $name
+                if $found.exit_code != 0 {
+                    print $"($REPORT_INDENT.item)($REPORT_COLOR.darkGray)no commit -($back) here($REPORT_COLOR.reset)"
+                } else {
+                    printHistoryCommit $repo "A" (historyCommits $repo [ ($found.stdout | str trim) ] | get 0) --diff $diff
+                }
+            }
+        }
+        # --wrapped: Nushell would refuse -1 as a flag it does not know, so the words are read by readArguments
+        def --wrapped "main status" [...args: string] {
+            let given = (readArguments $args { host: [ "--host" "-h" ], diff: [ "--diff" "-d" ], branch: [ "--branch" "-b" ] } { all: [ "--all" "-a" ], help: [ "--help" ] })
+            if ($given.help? | default false) { print $STATUS_USAGE; return }
+            let paths = $given.words
+            let host = $given.host?
+            let all = ($given.all? | default false)
+            let diff = (diffMode $given.diff? (if $given.back == null { "no" } else { "short" }))
+            if $given.back == null and $given.branch? != null { error make { msg: "--branch goes with a commit: cfg status -1 --branch <branch>" } }
+            if $given.back != null and ($paths | is-not-empty) { error make { msg: "a commit is shown whole: no paths with -N" } }
+            if $given.back != null { return (statusCommit (if $all { configRepos } else { [ (currentRepo $host --single) ] }) $given.back $given.branch? $diff) }
             let picked = (pathSpecs $paths $host)
             let repos = if ($paths | is-not-empty) { $picked | columns } else if $all { configRepos } else { [ (currentRepo $host --single) ] }
             mut printed = false
@@ -23,13 +50,13 @@
                 $printed = true
                 printRepoHeading $repo
                 print $"($REPORT_INDENT.branch)($REPORT_COLOR.branch)(statusBranch $repo):($REPORT_COLOR.reset)(if ($state | is-empty) { "" } else { $"  ($REPORT_COLOR.yellowBold)($state | str join ', ')($REPORT_COLOR.reset)" })"
-                let rows = if $diff { worktreePatch $repo $specs } else { {} }
+                let rows = if $diff == "no" { {} } else { worktreePatch $repo $specs --full=($diff == "full") }
                 for file in $files {
                     printFileLine $REPORT_INDENT.section (if $file.letter == "?" { "A" } else { $file.letter }) $file.path $file.date
-                    if not $diff { continue }
+                    if $diff == "no" { continue }
                     let full = ([ $repo $file.name ] | path join)
                     if $file.letter == "U" and ($full | path type) == "file" {
-                        printConflictRows (conflictBlocks (open --raw $full)).rows $REPORT_INDENT.item
+                        printConflictRows (conflictBlocks (open --raw $full)).rows $REPORT_INDENT.item --full=($diff == "full")
                     } else {
                         printHunkRows ($rows | get -o $file.name | default []) $REPORT_INDENT.item
                     }
