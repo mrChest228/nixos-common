@@ -1,7 +1,12 @@
 { vars }:
 ''
         # Usage: cfg commit [message] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d) <no|short|full>]
-        #        cfg commit -m <message> <paths...>   only these files and directories (cfg status lists what changed)
+        #        cfg commit [-m <message>] <paths...>   only these files and directories (cfg status lists what changed)
+        # Without a message the commit is named "<HOST>: Commit <date and time>" (buildMessage).
+        # Words without -m: one word that is not a path is the message. Words that all are paths (a file or a
+        # directory of a config repository, a mask) are what to commit, under the automatic name. Anything
+        # else needs -m. A word that is a config repository itself stands for --host: cfg commit /etc/nixos/VICTUS
+        # commits that host and common, as cfg commit --host VICTUS does.
         # --diff is "no" unless given: the commit is made without a question, so the lines would be shown when
         # nothing can be done about them. cfg status -d short shows them before, cfg status -0 the commit after.
         # What stops the sync before the commit (a conflict with remote, remote changes to files that stay
@@ -10,19 +15,17 @@
             if $all and $single { error make { msg: "--all and --single can't be used together" } }
             let diff = (diffMode $diff "no")
             let base = if $host == null { $env.PWD } else { hostRepo $host }
+            # a word that is a config repository: the --host of this commit (quotes change nothing, the word arrives without them)
+            let roots = if $paths { [] } else { $words | where { |word| let full = ($base | path join $word | path expand); ($full | path exists) and (repoFromPath $full | default "" | path expand) == $full } }
+            if ($roots | length) > 1 or (($roots | is-not-empty) and $host != null) { error make { msg: "one repository at a time: cfg commit --host <host|cur|com|path>, or --all" } }
+            let host = if ($roots | is-empty) { $host } else { $base | path join $roots.0 | path expand }
+            let words = ($words | where { |word| $word not-in $roots })
+            let isPath = { |word: string| let full = ($base | path join $word | path expand); ($word =~ '[*?]') or (($full | path exists) and (repoFromPath $full) != null) }
             # --paths: how the command passes its arguments to itself under the locks, the message first ("": none)
-            if not $paths and $message == null and ($words | length) > 1 { error make { msg: "several arguments: give the message with -m, the rest are the paths to commit" } }
-            # One word without -m is the message, and everything is committed under it. A word that is a
-            # config repository, a file or a directory in one, or a mask is far more likely a forgotten -m
-            # (quotes change nothing: the word arrives here without them), so it is asked to be said in full.
-            if not $paths and $message == null and ($words | length) == 1 {
-                let full = ($base | path join $words.0 | path expand)
-                if ($words.0 =~ '[*?]') or (($full | path exists) and (repoFromPath $full) != null) {
-                    error make { msg: $"($words.0) is a path here. To commit only it: cfg commit -m <message> ($words.0)   To commit everything under this name: cfg commit -m ($words.0)" }
-                }
-            }
-            let given = if $paths { $words | skip 1 } else if $message == null { [] } else { $words }
-            let message = if $paths { $words.0 | if $in == "" { null } else { $in } } else { $message | default ($words | get -o 0) }
+            let allPaths = not $paths and ($words | is-not-empty) and ($words | all { |word| do $isPath $word })
+            if not $paths and $message == null and ($words | length) > 1 and not $allPaths { error make { msg: "several arguments: give the message with -m, the rest are the paths to commit" } }
+            let given = if $paths { $words | skip 1 } else if $message != null or $allPaths { $words } else { [] }
+            let message = if $paths { $words.0 | if $in == "" { null } else { $in } } else if $allPaths { $message } else { $message | default ($words | get -o 0) }
             let paths = ($given | each { |path| $base | path join $path | path expand })
             let target = (currentRepo $host --single=$single)
             let common = "${vars.configPath}/common"

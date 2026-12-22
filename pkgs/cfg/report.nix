@@ -1,18 +1,25 @@
 { vars, bin }:
 ''
         const REPORT_INDENT = { branch: "   ", section: "      ", item: "         ", detail: "            ", patch: "               " }
-        const REPORT_COLOR = { reset: (ansi --escape '0m'), repo: (ansi --escape '1;37m'), branch: (ansi --escape '34m'), section: (ansi --escape '3;36m'), red: (ansi --escape '31m'), redBold: (ansi --escape '1;31m'), green: (ansi --escape '32m'), greenBold: (ansi --escape '1;32m'), yellow: (ansi --escape '33m'), yellowBold: (ansi --escape '1;33m'), cyan: (ansi --escape '36m'), magenta: (ansi --escape '35m'), magentaBold: (ansi --escape '1;35m'), blue: (ansi --escape '34m'), blueBright: (ansi --escape '94m'), white: (ansi --escape '37m'), whiteBold: (ansi --escape '1;37m'), darkGray: (ansi --escape '90m') }
-        def unicodeOutput [] {
-            let term = ($env.TERM? | default "")
-            let locales = [ ($env.LC_ALL? | default "") ($env.LC_CTYPE? | default "") ($env.LANG? | default "") ]
-            ($term != "linux") and ($locales | any { |locale|
+        const REPORT_COLOR = { reset: (ansi --escape '0m'), repo: (ansi --escape '1;37m'), branch: (ansi --escape '34m'), section: (ansi --escape '3;36m'), red: (ansi --escape '31m'), redBold: (ansi --escape '1;31m'), green: (ansi --escape '92m'), greenBold: (ansi --escape '1;32m'), yellow: (ansi --escape '93m'), yellowBold: (ansi --escape '1;33m'), cyan: (ansi --escape '36m'), magenta: (ansi --escape '35m'), magentaBold: (ansi --escape '1;35m'), blue: (ansi --escape '34m'), blueBright: (ansi --escape '94m'), white: (ansi --escape '37m'), whiteBold: (ansi --escape '1;37m'), darkGray: (ansi --escape '90m'), darkYellow: (ansi --escape '33m'), darkGreen: (ansi --escape '32m') }
+        # Colours: only the 16 of the terminal's own palette, so that a palette changes all of them and the
+        # Linux console (TERM=linux: 16 colours of text, 8 of background, a font of 256 or 512 characters)
+        # shows the same. Bright green and yellow are what is there now (added, a side of a conflict); the
+        # dark ones and red are what is gone. Every coloured piece ends with a reset: the console keeps
+        # "bright" after 93m when only 33m follows.
+        def onConsole [] { ($env.TERM? | default "") == "linux" }
+        def utf8Locale [] {
+            [ ($env.LC_ALL? | default "") ($env.LC_CTYPE? | default "") ($env.LANG? | default "") ] | any { |locale|
                 let value = ($locale | str lowercase)
                 ($value | str contains "utf-8") or ($value | str contains "utf8")
-            })
+            }
         }
+        def unicodeOutput [] { (utf8Locale) and not (onConsole) }
         def glyph [uni: string, ascii: string] {
             if (unicodeOutput) { $uni } else { $ascii }
         }
+        # a space that is shown: the middle dot is in every console font, so it never looks like a full stop
+        def spaceDot [] { if (utf8Locale) { "·" } else { "." } }
         def changeMark [letter: string] {
             match $letter {
                 "" => { text: " ", color: $REPORT_COLOR.yellow }
@@ -155,21 +162,33 @@
             patchRows ($tracked + $added) "cfg status -d full" --full=$full
         }
         # ---- How a line of a file is printed ----
-        # Rules, the same in every report:
+        # Rules, the same in every report. The colour always says whose the text is: the colour of the row's
+        # sign or of the column its number stands in, never another one.
         #   1. A line is coloured only where it differs from the line it replaced; a new or removed line, whole.
-        #   2. Inside such a difference a space is a gray dot and a tab a gray arrow on the dim colour of the
-        #      change: a difference made of spaces alone would otherwise show nothing. Spaces of a wholly new
-        #      or removed line stay spaces, they are not what changed.
-        #   3. Spaces and tabs at the end of a changed line are dots and arrows on dim red, whoever changed them.
-        #   4. A character that must not reach the terminal or cannot be seen is printed as its code on dim
+        #   2. Spaces and tabs inside such a difference:
+        #        at its start or end           a dot (a tab: " -> ") on the background of the change. Nothing
+        #                                      else is there to show them: "x;" -> "x;  # note"
+        #        between two changed letters   a gray dot without a background: the letters show the change
+        #        a tab, wherever it is         " -> " on the background of the change
+        #      Spaces of a wholly new or removed line stay spaces, they are not what changed.
+        #   3. Spaces and tabs at the end of a changed line: dots and " -> " on the background of the line's colour.
+        #   4. A character that must not reach the terminal or cannot be seen is printed as its code on
         #      magenta: \x1b (control), \u{200b} (no width), \u{a0} (poses as a space). A letter of another
         #      alphabet that looks Latin, inside a word with Latin letters, keeps its shape on the same magenta.
-        # a tab where it matters (inside a change, at the end of a line): four columns, as wide as an indent
+        # a tab where it matters: four columns, as wide as an indent
         const TAB_MARK = " -> "
-        const TEXT_MARK = { gray: (ansi --escape '90m'), trail: (ansi --escape '48;5;52m'), special: (ansi --escape '38;5;219;48;5;53m') }
+        # What a mark is printed in: a dim background of 256 colours with gray text, and on the console, which
+        # has neither, one of its 8 backgrounds with black text.
+        const MARK_STYLE = {
+            wide: { green: (ansi --escape '90;48;5;22m'), yellow: (ansi --escape '90;48;5;58m'), red: (ansi --escape '90;48;5;52m'), blue: (ansi --escape '90;48;5;18m'), special: (ansi --escape '38;5;219;48;5;53m') }
+            console: { green: (ansi --escape '30;42m'), yellow: (ansi --escape '30;43m'), red: (ansi --escape '30;41m'), blue: (ansi --escape '30;44m'), special: (ansi --escape '30;45m') }
+        }
+        const TEXT_MARK = { gray: (ansi --escape '90m') }
         const LOOKALIKE = '[аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅαονρΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]'
-        def dimBackground [color: string] {
-            if $color == $REPORT_COLOR.green { ansi --escape '48;5;22m' } else if $color == $REPORT_COLOR.yellow { ansi --escape '48;5;58m' } else { $TEXT_MARK.trail }
+        # color: the colour of a change (green, yellow, blue; anything else counts as red), or "special"
+        def markStyle [color: string] {
+            let name = if $color == "special" { "special" } else if $color == $REPORT_COLOR.green { "green" } else if $color == $REPORT_COLOR.yellow { "yellow" } else if $color == $REPORT_COLOR.blueBright { "blue" } else { "red" }
+            $MARK_STYLE | get (if (onConsole) { "console" } else { "wide" }) | get $name
         }
         # the code a character is printed as (rule 4), null for an ordinary one
         def charCode [char: string] {
@@ -209,21 +228,26 @@
             if $text == "" { return "" }
             let simple = if $changed { $text =~ '^[\x21-\x7e]*$' } else { $text =~ '^[\x09\x20-\x7e]*$' }
             if $simple { return (if $color == "" { $text } else { $"($color)($text)($REPORT_COLOR.reset)" }) }
+            # the spaces and tabs the piece starts and ends with are its edges
+            let lead = ($text | parse --regex '^(?<blank>[ \t]*)' | get 0.blank | str length)
+            let rest = ($text | str replace --regex '[ \t]+$' "" | split chars | length)
             $piece | enumerate | each { |char|
                 let code = if ($from + $char.index) in $posing { $char.item } else { charCode $char.item }
-                if $code != null { $"($TEXT_MARK.special)($code)($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == " " { $"($TEXT_MARK.gray)(glyph "·" ".")($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == "\t" { $"(dimBackground $color)($TEXT_MARK.gray)($TAB_MARK)($REPORT_COLOR.reset)"
+                let edge = $char.index < $lead or $char.index >= $rest
+                if $code != null { $"(markStyle special)($code)($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == "\t" { $"(markStyle $color)($TAB_MARK)($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == " " and $edge { $"(markStyle $color)(spaceDot)($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == " " { $"($TEXT_MARK.gray)(spaceDot)($REPORT_COLOR.reset)"
                 } else if $color == "" { $char.item } else { $"($color)($char.item)($REPORT_COLOR.reset)" }
             } | str join
         }
         # A line of a file ready to print. spans: [ { from, to, color } ], the differences, in order and not
         # overlapping; the rest is printed in --base (default: the terminal's own colour).
-        # --dots: rule 2, for a line compared with the one it replaced. --trail: rule 3, for a changed line.
-        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail] {
+        # --dots: rule 2, for a line compared with the one it replaced. --trail: rule 3, the colour of the line's change.
+        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail: string] {
             let chars = ($text | split chars)
             let length = ($chars | length)
-            let kept = if $trail { $text | str replace --regex '[ \t]+$' "" | split chars | length } else { $length }
+            let kept = if $trail != null { $text | str replace --regex '[ \t]+$' "" | split chars | length } else { $length }
             let posing = if $text =~ $LOOKALIKE { posingLetters $chars } else { [] }
             mut out = ""
             mut at = 0
@@ -237,8 +261,8 @@
                 $at = $to
             }
             $out += (paintPiece $chars $at $kept $base false $posing)
-            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { glyph "·" "." } } | str join)
-            if $tail == "" { $out } else { $"($out)($TEXT_MARK.trail)($TEXT_MARK.gray)($tail)($REPORT_COLOR.reset)" }
+            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { spaceDot } } | str join)
+            if $tail == "" { $out } else { $"($out)(markStyle $trail)($tail)($REPORT_COLOR.reset)" }
         }
         # row index -> the text of the row it replaces or is replaced by: n removed lines directly followed by n added ones
         def replacedRows [rows: list<record>] {
@@ -286,9 +310,9 @@
                 let shown = if $color == "" {
                     paintLine $body []
                 } else if $other == null {
-                    paintLine $body [] --base $color --trail
+                    paintLine $body [] --base $color --trail $color
                 } else {
-                    paintLine $body [ (diffRange (lineChars $body) (lineChars ($other | str substring 1..)) | insert color $color) ] --dots --trail
+                    paintLine $body [ (diffRange (lineChars $body) (lineChars ($other | str substring 1..)) | insert color $color) ] --dots --trail $color
                 }
                 print $"($number)($color)($sign)($REPORT_COLOR.reset)($shown)"
             }
@@ -380,7 +404,7 @@
             })
             { files: $files, remote: $remote, local: $local }
         }
-        const CONFLICT_SIDES = [ [name color]; [before (ansi --escape '0m')] [remote (ansi --escape '33m')] [local (ansi --escape '32m')] ]
+        const CONFLICT_SIDES = [ [name color]; [before (ansi --escape '0m')] [remote (ansi --escape '93m')] [local (ansi --escape '92m')] ]
         # what each side did to a file, in a few words
         def conflictActions [file: record] {
             let actions = if $file.remoteName != "" {
@@ -401,14 +425,14 @@
             if ($actions | is-empty) { return ($file.remark | str replace --regex '^CONFLICT \([^)]*\): ' "") }
             $"($CONFLICT_SIDES.1.color)remote:($REPORT_COLOR.reset) ($actions.0)  ($CONFLICT_SIDES.2.color)local:($REPORT_COLOR.reset) ($actions.1)"
         }
-        # What the two sides took out of a line of the old version, as spans for paintLine: remote's part in
-        # remote's colour, the local part in the local one, what both took out in red.
+        # What the two sides took out of a line of the old version, as spans for paintLine, in the dark
+        # colours of what is gone: remote's part dark yellow, the local part dark green, what both took out red.
         # A range is { from, to } in the line; a side that left the line as it was has from == to.
         def removedSpans [length: int, remote: record, local: record] {
             [ 0 $length $remote.from $remote.to $local.from $local.to ] | uniq | sort | window 2 | each { |piece|
                 let byRemote = $piece.0 >= $remote.from and $piece.1 <= $remote.to
                 let byLocal = $piece.0 >= $local.from and $piece.1 <= $local.to
-                let color = if $byRemote and $byLocal { $REPORT_COLOR.red } else if $byRemote { $CONFLICT_SIDES.1.color } else if $byLocal { $CONFLICT_SIDES.2.color } else { null }
+                let color = if $byRemote and $byLocal { $REPORT_COLOR.red } else if $byRemote { $REPORT_COLOR.darkYellow } else if $byLocal { $REPORT_COLOR.darkGreen } else { null }
                 if $color == null { null } else { { from: $piece.0, to: $piece.1, color: $color } }
             } | compact
         }
@@ -421,62 +445,65 @@
             $range | merge { lines: $lines, paired: (($lines | length) == ($range.to - $range.from)) }
         }
         # One block of a conflict -> what is printed for it, old line by old line, as units { kind, rows }
-        # with rows of { remote, local: the number in that column or null, text }:
-        #   a line nobody touched      once, with both numbers
-        #   a line one side touched    the old line with the other side's number (that side still has it),
-        #                              what was taken out of it in the colour of the side that did
-        #   a line both touched        the old line with "-" in both columns
-        #   under the old line         the line a side put in its place, when the side kept the number of lines
-        #   after the side's last line the lines a side put in place of a whole range otherwise (kind "remote"/"local")
-        # A deleted line is the old line alone, in the colour of the side that deleted it.
+        # with rows of { remote, local: the number in that column or null, text }. A row belongs to the sides
+        # whose numbers it has, and is coloured only in their colours:
+        #   both numbers    the line is the same on both sides. Uncoloured: nobody touched it. With blue: both
+        #                   sides put the same text in place of the old line
+        #   one number      the line of that side. Uncoloured: it is the old line, the other side changed or
+        #                   deleted it. Coloured where the side changed the old line; a line it added, whole
+        #   no number       the old line, which neither side has any more: gray, and what was taken out of it
+        #                   in dark yellow (by remote), dark green (by local) or red (by both)
+        # The old line comes first, then remote's, then the local one. A side that put another number of lines
+        # in place of a range has them after the last old line of the range (kind "remote"/"local").
         def blockUnits [row: record] {
             let sides = [ remote local ] | each { |name| sideChange $row.before ($row | get $name) | insert name $name | insert color ($CONFLICT_SIDES | where name == $name | get 0.color) }
+            # the row of a line that `names` have: their next numbers, which are then used up
+            let take = { |next: record, names: list<string>, text: string|
+                $names | reduce --fold { remote: null, local: null, text: $text } { |name, shown| $shown | upsert $name ($next | get $name) }
+            }
+            let used = { |next: record, names: list<string>| $names | reduce --fold $next { |name, numbers| $numbers | upsert $name (($numbers | get $name) + 1) } }
             mut next = $row.numbers
             mut units = []
             for i in 0..($row.before | length) {
                 # lines put in where the old version had none
-                for side in $sides {
-                    if $side.from == $side.to and $i == $side.from {
-                        for line in $side.lines {
-                            $units = ($units | append { kind: $side.name, rows: [ ({ remote: null, local: null, text: (paintLine $line [] --base $side.color --trail) } | upsert $side.name ($next | get $side.name)) ] })
-                            $next = ($next | upsert $side.name (($next | get $side.name) + 1))
-                        }
+                for side in ($sides | where { |side| $side.from == $side.to and $i == $side.from }) {
+                    for line in $side.lines {
+                        $units = ($units | append { kind: $side.name, rows: [ (do $take $next [ $side.name ] (paintLine $line [] --base $side.color --trail $side.color)) ] })
+                        $next = (do $used $next [ $side.name ])
                     }
                 }
                 if $i == ($row.before | length) { break }
                 let old = ($row.before | get $i)
                 let chars = (lineChars $old)
                 let touching = ($sides | where { |side| $i >= $side.from and $i < $side.to })
-                if ($touching | is-empty) {
-                    $units = ($units | append { kind: "", rows: [ { remote: $next.remote, local: $next.local, text: (paintLine $old []) } ] })
-                    $next = { remote: ($next.remote + 1), local: ($next.local + 1) }
-                    continue
+                let keeping = ($sides | where { |side| $side.name not-in $touching.name } | get name)
+                # the old line: the sides that did not touch it still have it
+                let first = if ($touching | length) < 2 {
+                    paintLine $old []
+                } else {
+                    # what each side took out of it: a part (the line it put in place is compared), or all of it
+                    let taken = ($touching | each { |side| if $side.paired { diffRange $chars (lineChars ($side.lines | get ($i - $side.from))) } else { { from: 0, to: ($chars | length) } } })
+                    paintLine $old (removedSpans ($chars | length) $taken.0 $taken.1) --base $REPORT_COLOR.darkGray
                 }
-                # what each side took out of the old line: a part of it, all of it, or nothing
-                let taken = ($sides | each { |side|
-                    if $side.name not-in $touching.name { { from: 0, to: 0 }
-                    } else if $side.paired { diffRange $chars (lineChars ($side.lines | get ($i - $side.from)))
-                    } else { { from: 0, to: ($chars | length) } }
-                })
-                # the side that did not touch the line still has it: its number stands in its column
-                mut first: record = { remote: null, local: null, text: (paintLine $old (removedSpans ($chars | length) $taken.0 $taken.1)) }
-                for side in $sides {
-                    if $side.name not-in $touching.name {
-                        $first = ($first | upsert $side.name ($next | get $side.name))
-                        $next = ($next | upsert $side.name (($next | get $side.name) + 1))
-                    }
-                }
-                mut rows = [ $first ]
+                mut rows = [ (do $take $next $keeping $first) ]
+                $next = (do $used $next $keeping)
                 mut after = []
-                for side in $touching {
-                    let lines = if $side.paired { [ ($side.lines | get ($i - $side.from)) ] } else if $i == $side.to - 1 { $side.lines } else { [] }
-                    for line in $lines {
-                        let text = if $side.paired {
-                            paintLine $line [ (diffRange (lineChars $line) $chars | insert color $side.color) ] --dots --trail
-                        } else { paintLine $line [] --base $side.color --trail }
-                        let shown = ({ remote: null, local: null, text: $text } | upsert $side.name ($next | get $side.name))
-                        if $side.paired { $rows = ($rows | append $shown) } else { $after = ($after | append { kind: $side.name, rows: [ $shown ] }) }
-                        $next = ($next | upsert $side.name (($next | get $side.name) + 1))
+                let new = ($touching | where paired | each { |side| $side.lines | get ($i - $side.from) })
+                if ($new | length) == 2 and $new.0 == $new.1 {
+                    # both sides put the same line here: once, with both numbers
+                    $rows = ($rows | append (do $take $next [ remote local ] (paintLine $new.0 [ (diffRange (lineChars $new.0) $chars | insert color $REPORT_COLOR.blueBright) ] --dots --trail $REPORT_COLOR.blueBright)))
+                    $next = (do $used $next [ remote local ])
+                } else {
+                    for side in $touching {
+                        let lines = if $side.paired { [ ($side.lines | get ($i - $side.from)) ] } else if $i == $side.to - 1 { $side.lines } else { [] }
+                        for line in $lines {
+                            let text = if $side.paired {
+                                paintLine $line [ (diffRange (lineChars $line) $chars | insert color $side.color) ] --dots --trail $side.color
+                            } else { paintLine $line [] --base $side.color --trail $side.color }
+                            let shown = (do $take $next [ $side.name ] $text)
+                            if $side.paired { $rows = ($rows | append $shown) } else { $after = ($after | append { kind: $side.name, rows: [ $shown ] }) }
+                            $next = (do $used $next [ $side.name ])
+                        }
                     }
                 }
                 $units = ($units | append { kind: ($touching.name | str join "+"), rows: $rows }) ++ $after
@@ -569,7 +596,7 @@
                 let path = if $letter in [ "R" "C" ] { $"($parts | get 1) -> ($newPath)" } else { $newPath }
                 let stat = ($stats | get -o $entry.index | default "" | split row (char tab))
                 let counts = if $letter == "T" or ($stat | length) < 2 or $stat.0 == "-" { "" } else {
-                    $" ($REPORT_COLOR.white)\(($REPORT_COLOR.green)+($stat.0)($REPORT_COLOR.white) ($REPORT_COLOR.red)-($stat.1)($REPORT_COLOR.white)\)($REPORT_COLOR.reset)"
+                    $" ($REPORT_COLOR.white)\(($REPORT_COLOR.green)+($stat.0)($REPORT_COLOR.reset) ($REPORT_COLOR.red)-($stat.1)($REPORT_COLOR.reset)($REPORT_COLOR.white)\)($REPORT_COLOR.reset)"
                 }
                 # no mtime for files absent from the worktree (other branch), "?" only for deletions
                 let date = if $mtime { (fileRecord $repo $letter $newPath).date } else { "" }

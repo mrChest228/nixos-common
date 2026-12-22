@@ -1,9 +1,14 @@
 { vars, bin }:
 ''
+        # the last commit downloaded for each branch, taken into the branch or not
+        const FETCHED_REFS = "refs/cfg/fetched/"
         def fetchCandidate [repo: string, branch: string] {
             let result = (gitSafe $repo fetch --refmap= origin $"+refs/heads/($branch):refs/remotes/origin/candidate" | complete)
             if $result.exit_code == 0 {
-                { online: true, state: "fetched", candidate: (gitOut $repo rev-parse origin/candidate) }
+                let candidate = (gitOut $repo rev-parse origin/candidate)
+                # kept per branch for cfg status: what is downloaded stays visible when it is not taken
+                gitSafe $repo update-ref $"($FETCHED_REFS)($branch)" $candidate
+                { online: true, state: "fetched", candidate: $candidate }
             } else if (isNetworkError $result.stderr) {
                 { online: false, state: "offline", stderr: $result.stderr }
             } else if ($result.stderr | str contains "couldn't find remote ref") {
@@ -16,6 +21,8 @@
             let lease = $"--force-with-lease=refs/heads/($branch):($accepted)"
             let result = (gitSafe $repo push $lease origin $"($source):refs/heads/($branch)" | complete)
             if $result.exit_code == 0 {
+                # remote is now what was pushed: cfg status must not list it as local
+                gitSafe $repo update-ref $"($FETCHED_REFS)($branch)" (gitOut $repo rev-parse $source)
                 { online: true, state: "pushed" }
             } else if (isNetworkError $result.stderr) {
                 print ($REPORT_COLOR.redBold + $repo + ": not pushed (offline), will be pushed later" + $REPORT_COLOR.reset)

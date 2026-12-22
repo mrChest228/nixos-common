@@ -4,6 +4,9 @@
         # repository of --host, else in the one the current directory is in, else in this host's. --all: in every repository.
         # cfg status -N: the commit N before the last one of the branch (-0 is the last one, as in cfg rename), with its lock
         # changes and files; --branch: of that branch instead of the checked-out one.
+        # Above the files, as in the report of cfg sync: "remote", the commits downloaded by the last sync and
+        # not taken into the branch (not signed by a known host, in conflict, on hold); "local", the commits not
+        # yet on remote, and the files.
         # --diff: the changed lines too (DIFF_MODES); a file with a conflict shows its three versions.
         # "no" unless given for what is not committed, "short" for a commit. Reads only: no lock, no network.
         const STATUS_USAGE = "Usage: cfg status [paths...] [-N] [--branch (-b) <branch>] [--host (-h) <host|cur|com|path>] [--all (-a)] [--diff (-d) <no|short|full>]"
@@ -27,6 +30,14 @@
                 }
             }
         }
+        # The commits of the checked-out branch that the last sync left on one side only, oldest first:
+        # remote: downloaded, not in the branch; local: in the branch, not on remote as it was downloaded.
+        def notSynced [repo: string] {
+            let fetched = $"($FETCHED_REFS)(repoBranch $repo)"
+            if (gitSafe $repo rev-parse -q --verify $fetched | complete | get exit_code) != 0 { return { remote: [], local: [] } }
+            let commits = { |range: string| historyCommits $repo (gitSafe $repo rev-list --reverse --max-count=20 $range | complete | get stdout | lines) }
+            { remote: (do $commits $"HEAD..($fetched)"), local: (do $commits $"($fetched)..HEAD") }
+        }
         # --wrapped: Nushell would refuse -1 as a flag it does not know, so the words are read by readArguments
         def --wrapped "main status" [...args: string] {
             let given = (readArguments $args { host: [ "--host" "-h" ], diff: [ "--diff" "-d" ], branch: [ "--branch" "-b" ] } { all: [ "--all" "-a" ], help: [ "--help" ] })
@@ -45,10 +56,17 @@
                 let specs = ($picked | get -o $repo | default [])
                 let files = (worktreeFiles $repo $specs)
                 let state = ([ (repoOperation $repo (gitDirectory $repo)) (if (repoHeld $repo) { $"on hold by ((holdNote $repo).by)" } else { null }) ] | compact)
-                if ($files | is-empty) and ($state | is-empty) { continue }
+                let moved = if ($paths | is-empty) { notSynced $repo } else { { remote: [], local: [] } }
+                if ($files | is-empty) and ($state | is-empty) and ($moved.remote | is-empty) and ($moved.local | is-empty) { continue }
                 $printed = true
                 printRepoHeading $repo
                 print $"($REPORT_INDENT.branch)($REPORT_COLOR.branch)(statusBranch $repo):($REPORT_COLOR.reset)(if ($state | is-empty) { "" } else { $"  ($REPORT_COLOR.yellowBold)($state | str join ', ')($REPORT_COLOR.reset)" })"
+                if ($moved.remote | is-not-empty) {
+                    printSectionHeading "remote"
+                    for commit in $moved.remote { printHistoryCommit $repo "A" $commit --diff $given.diff? }
+                }
+                if ($moved.local | is-not-empty) or (($moved.remote | is-not-empty) and ($files | is-not-empty)) { printSectionHeading "local" }
+                for commit in $moved.local { printHistoryCommit $repo "A" $commit --diff $given.diff? }
                 let rows = if $diff == "no" { {} } else { worktreePatch $repo $specs --full=($diff == "full") }
                 for file in $files {
                     printFileLine $REPORT_INDENT.section (if $file.letter == "?" { "A" } else { $file.letter }) $file.path $file.date
