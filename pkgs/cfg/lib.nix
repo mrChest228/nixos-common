@@ -81,7 +81,7 @@
         }
         # the paths as given on a command line -> { repo: [ what Git is asked for inside it ] }. A relative path
         # is looked up from where the command runs, or from the repository named by --host:
-        # cfg commit -h com -m fix sys/nix.nix
+        # cfg commit fix -h com -p sys/nix.nix
         # config, config/ and config/* are the same directory with all that is in it. A mask (*.nix, sys/*.nix)
         # is left to Git, with the meaning it has in a shell: * does not go into directories, ** does.
         def pathSpecs [paths: list<string>, host?: string] {
@@ -98,16 +98,25 @@
         }
         # Words of a command line for a command that takes a number like -2, which Nushell reads as a flag it
         # does not know. valued: { name: [ --long -l ] } for the flags followed by a value, switches: the same
-        # for those without one. -> { words, back: the number without its minus or null, <name>: value or true }
-        def readArguments [args: list<string>, valued: record, switches: record] {
+        # for those without one, lists: the same for those followed by any number of words, up to the next flag
+        # or the end. -> { words, back: the number without its minus or null, <name>: value, true or list }
+        def readArguments [args: list<string>, valued: record, switches: record, lists: record = {}] {
             let names = { |forms: record, arg: string| $forms | transpose name forms | where { |flag| $arg in $flag.forms } | get -o 0.name }
             mut found: record = { words: [], back: null }
             mut literal = false
+            mut list = "words"  # where the words go: into the list of the last lists-flag, if nothing ended it
             mut i = 0
             while $i < ($args | length) {
                 let arg = ($args | get $i)
                 if $literal or not ($arg | str starts-with "-") {
-                    $found = ($found | upsert words ($found.words | append $arg))
+                    $found = ($found | upsert $list (($found | get $list) | append $arg))
+                    $i += 1
+                    continue
+                }
+                # any flag ends the list of the one before it
+                $list = (do $names $lists $arg | default "words")
+                if $list != "words" {
+                    $found = ($found | upsert $list ($found | get -o $list | default []))
                 } else if $arg == "--" {
                     $literal = true
                 } else if $arg =~ '^-\d+$' {

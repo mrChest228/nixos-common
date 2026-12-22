@@ -168,9 +168,11 @@
         #   2. Spaces and tabs inside such a difference:
         #        at its start or end           a dot (a tab: " -> ") on the background of the change. Nothing
         #                                      else is there to show them: "x;" -> "x;  # note"
-        #        between two changed letters   a gray dot without a background: the letters show the change
-        #        a tab, wherever it is         " -> " on the background of the change
-        #      Spaces of a wholly new or removed line stay spaces, they are not what changed.
+        #        between changed characters    gray dots and gray " -> " without a background, however many
+        #                                      spaces and tabs stand there in a row: the characters show the change
+        #      Spaces of a wholly new or removed line stay spaces, they are not what changed; its tabs are marked.
+        #      The old line of a conflict (gray text): every space taken out is a gray dot, a tab is four empty
+        #      columns on the background, since a gray " -> " there would read as code.
         #   3. Spaces and tabs at the end of a changed line: dots and " -> " on the background of the line's colour.
         #   4. A character that must not reach the terminal or cannot be seen is printed as its code on
         #      magenta: \x1b (control), \u{200b} (no width), \u{a0} (poses as a space). A letter of another
@@ -187,7 +189,7 @@
         const LOOKALIKE = '[аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅαονρΑΒΕΖΗΙΚΜΝΟΡΤΥΧ]'
         # color: the colour of a change (green, yellow, blue; anything else counts as red), or "special"
         def markStyle [color: string] {
-            let name = if $color == "special" { "special" } else if $color == $REPORT_COLOR.green { "green" } else if $color == $REPORT_COLOR.yellow { "yellow" } else if $color == $REPORT_COLOR.blueBright { "blue" } else { "red" }
+            let name = if $color == "special" { "special" } else if $color in [ $REPORT_COLOR.green $REPORT_COLOR.darkGreen ] { "green" } else if $color in [ $REPORT_COLOR.yellow $REPORT_COLOR.darkYellow ] { "yellow" } else if $color == $REPORT_COLOR.blueBright { "blue" } else { "red" }
             $MARK_STYLE | get (if (onConsole) { "console" } else { "wide" }) | get $name
         }
         # the code a character is printed as (rule 4), null for an ordinary one
@@ -222,20 +224,27 @@
             { from: $head, to: (($a | length) - $tail) }
         }
         # characters `from`..<`to` of a line in one colour. changed: they are a part of a difference (rule 2)
-        def paintPiece [chars: list<string>, from: int, to: int, color: string, changed: bool, posing: list<int>] {
+        # Spaces and tabs of a difference: at its edge (no changed character on one side of them) they stand on
+        # the background of the change, or nobody would see them; between changed characters they are gray
+        # and have none. joined: { left, right }, whether the difference goes on in another colour on that side,
+        # so that the end of the piece is not an edge. old: the old line of a conflict, where every space
+        # taken out is a gray dot and a tab is four empty columns on the background (a " -> " could be code).
+        def paintPiece [chars: list<string>, from: int, to: int, color: string, changed: bool, posing: list<int>, joined: record, old: bool] {
             let piece = ($chars | skip $from | take ($to - $from))
             let text = ($piece | str join)
             if $text == "" { return "" }
             let simple = if $changed { $text =~ '^[\x21-\x7e]*$' } else { $text =~ '^[\x09\x20-\x7e]*$' }
             if $simple { return (if $color == "" { $text } else { $"($color)($text)($REPORT_COLOR.reset)" }) }
             # the spaces and tabs the piece starts and ends with are its edges
-            let lead = ($text | parse --regex '^(?<blank>[ \t]*)' | get 0.blank | str length)
-            let rest = ($text | str replace --regex '[ \t]+$' "" | split chars | length)
+            let lead = if $joined.left or $old { 0 } else { $text | parse --regex '^(?<blank>[ \t]*)' | get 0.blank | str length }
+            let rest = if $joined.right or $old { $piece | length } else { $text | str replace --regex '[ \t]+$' "" | split chars | length }
             $piece | enumerate | each { |char|
                 let code = if ($from + $char.index) in $posing { $char.item } else { charCode $char.item }
                 let edge = $char.index < $lead or $char.index >= $rest
                 if $code != null { $"(markStyle special)($code)($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == "\t" { $"(markStyle $color)($TAB_MARK)($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == "\t" and $old { $"(markStyle $color)    ($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == "\t" and $edge { $"(markStyle $color)($TAB_MARK)($REPORT_COLOR.reset)"
+                } else if $changed and $char.item == "\t" { $"($TEXT_MARK.gray)($TAB_MARK)($REPORT_COLOR.reset)"
                 } else if $changed and $char.item == " " and $edge { $"(markStyle $color)(spaceDot)($REPORT_COLOR.reset)"
                 } else if $changed and $char.item == " " { $"($TEXT_MARK.gray)(spaceDot)($REPORT_COLOR.reset)"
                 } else if $color == "" { $char.item } else { $"($color)($char.item)($REPORT_COLOR.reset)" }
@@ -244,7 +253,7 @@
         # A line of a file ready to print. spans: [ { from, to, color } ], the differences, in order and not
         # overlapping; the rest is printed in --base (default: the terminal's own colour).
         # --dots: rule 2, for a line compared with the one it replaced. --trail: rule 3, the colour of the line's change.
-        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail: string] {
+        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail: string, --old] {
             let chars = ($text | split chars)
             let length = ($chars | length)
             let kept = if $trail != null { $text | str replace --regex '[ \t]+$' "" | split chars | length } else { $length }
@@ -252,15 +261,16 @@
             mut out = ""
             mut at = 0
             # a line changed from its first character to its last is a new line: rule 2 is for a part of a line
-            let dots = $dots and ($spans | any { |span| $span.from > 0 or $span.to < $kept })
+            let dots = $dots and ($old or ($text | str contains "\t") or ($spans | is-empty) or ($spans | each { |span| $span.to - $span.from } | math sum) < $kept)
+            let alone = { left: false, right: false }
             for span in $spans {
                 let from = ([ $span.from $kept ] | math min)
                 let to = ([ $span.to $kept ] | math min)
-                $out += (paintPiece $chars $at $from $base false $posing)
-                $out += (paintPiece $chars $from $to $span.color $dots $posing)
+                $out += (paintPiece $chars $at $from $base false $posing $alone false)
+                $out += (paintPiece $chars $from $to $span.color $dots $posing { left: ($from in $spans.to), right: ($to in $spans.from) } $old)
                 $at = $to
             }
-            $out += (paintPiece $chars $at $kept $base false $posing)
+            $out += (paintPiece $chars $at $kept $base false $posing $alone false)
             let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { spaceDot } } | str join)
             if $tail == "" { $out } else { $"($out)(markStyle $trail)($tail)($REPORT_COLOR.reset)" }
         }
@@ -438,25 +448,78 @@
         }
         # What one side did to the old lines of a block: the old lines from `from` up to `to` became `lines`
         # (found as in diffRange: whatever is equal at the start and at the end of the two versions is kept).
-        # paired: as many new lines as old ones, so each new line is shown under the old line it replaces.
+        # Old and new lines are paired one for one. When their numbers differ, the shorter list is laid
+        # against the part of the longer one it shares most characters with, and what is left over is
+        # deleted lines (old) or added ones (new):
+        #   first   the first old line that has a pair;  paired  the new lines of the pairs
+        #   above, below   the lines added before the first pair and after the last
         def sideChange [before: list<string>, side: list<string>] {
             let range = (diffRange $before $side)
+            let old = ($before | skip $range.from | take ($range.to - $range.from))
             let lines = ($side | skip $range.from | take (($side | length) - (($before | length) - $range.to) - $range.from))
-            $range | merge { lines: $lines, paired: (($lines | length) == ($range.to - $range.from)) }
+            let pairs = ([ ($old | length) ($lines | length) ] | math min)
+            let more = ($lines | length) > ($old | length)
+            let shared = { |offset: int|
+                0..<$pairs | each { |j|
+                    let a = (lineChars ($old | get (if $more { $j } else { $j + $offset })))
+                    let b = (lineChars ($lines | get (if $more { $j + $offset } else { $j })))
+                    let differs = (diffRange $a $b)
+                    ($a | length) - ($differs.to - $differs.from)
+                } | math sum
+            }
+            let offset = if $pairs == 0 { 0 } else {
+                0..(($old | length) - ($lines | length) | math abs) | reduce --fold { at: 0, shared: -1 } { |at, best|
+                    let found = (do $shared $at)
+                    if $found > $best.shared { { at: $at, shared: $found } } else { $best }
+                } | get at
+            }
+            let skipped = if $more { $offset } else { 0 }
+            $range | merge {
+                first: ($range.from + (if $more { 0 } else { $offset }))
+                paired: ($lines | skip $skipped | take $pairs)
+                above: (if $pairs == 0 { [] } else { $lines | take $skipped })
+                below: ($lines | skip (if $pairs == 0 { 0 } else { $skipped + $pairs }))
+            }
+        }
+        # where a side's new line differs from the old one, for paintLine: in the side's colour. Blue is what
+        # the other side's new line (null: it has none here) put in as well: the start of the two changes if
+        # they start at the same place of the old line, and their end if they end at the same place.
+        def sideSpans [line: string, old: list<string>, other: any, color: string] {
+            let mine = (lineChars $line)
+            let changed = (diffRange $mine $old)
+            if $other == null { return [ ($changed | insert color $color) ] }
+            let theirs = (lineChars $other)
+            let their = (diffRange $theirs $old)
+            let put = ($mine | skip $changed.from | take ($changed.to - $changed.from))
+            let own = (diffRange $put ($theirs | skip $their.from | take ($their.to - $their.from)))
+            let from = $changed.from + (if $changed.from == $their.from { $own.from } else { 0 })
+            let to = if ($mine | length) - $changed.to == ($theirs | length) - $their.to { $changed.from + $own.to } else { $changed.to }
+            [
+                { from: $changed.from, to: $from, color: $REPORT_COLOR.blueBright }
+                { from: $from, to: ([ $to $from ] | math max), color: $color }
+                { from: ([ $to $from ] | math max), to: $changed.to, color: $REPORT_COLOR.blueBright }
+            ] | where { |span| $span.from < $span.to }
         }
         # One block of a conflict -> what is printed for it, old line by old line, as units { kind, rows }
-        # with rows of { remote, local: the number in that column or null, text }. A row belongs to the sides
-        # whose numbers it has, and is coloured only in their colours:
-        #   both numbers    the line is the same on both sides. Uncoloured: nobody touched it. With blue: both
-        #                   sides put the same text in place of the old line
-        #   one number      the line of that side. Uncoloured: it is the old line, the other side changed or
-        #                   deleted it. Coloured where the side changed the old line; a line it added, whole
-        #   no number       the old line, which neither side has any more: gray, and what was taken out of it
-        #                   in dark yellow (by remote), dark green (by local) or red (by both)
-        # The old line comes first, then remote's, then the local one. A side that put another number of lines
-        # in place of a range has them after the last old line of the range (kind "remote"/"local").
+        # with rows of { remote, local: the number in that column or null, text }. For every old line that
+        # somebody touched, up to three rows:
+        #   no number       the old line, gray. What was taken out of it: dark yellow (by remote), dark green
+        #                   (by local), red (by both); a line a side deleted is taken out whole
+        #   remote's number remote's line now: uncoloured if remote left the old line as it was, else yellow
+        #                   where it differs from the old line. No row if remote deleted the line
+        #   local's number  the same for local, in green
+        # In a side's row, blue is what the other side put in as well: both rows are still printed, each
+        # under its own number. An old line nobody touched: one uncoloured row with both numbers.
+        # A side that put another number of lines in place of a range (or added lines where there were
+        # none) has them whole in its colour, after the last old line of the range (kind "remote"/"local").
         def blockUnits [row: record] {
             let sides = [ remote local ] | each { |name| sideChange $row.before ($row | get $name) | insert name $name | insert color ($CONFLICT_SIDES | where name == $name | get 0.color) }
+            # an added line, whole in the side's colour; blue if the other side added the same line
+            let whole = { |side: record, line: string|
+                let other = ($sides | where name != $side.name | get 0)
+                let color = if $line in ($other.above ++ $other.below) { $REPORT_COLOR.blueBright } else { $side.color }
+                paintLine $line [ { from: 0, to: ($line | split chars | length), color: $color } ] --dots --trail $color
+            }
             # the row of a line that `names` have: their next numbers, which are then used up
             let take = { |next: record, names: list<string>, text: string|
                 $names | reduce --fold { remote: null, local: null, text: $text } { |name, shown| $shown | upsert $name ($next | get $name) }
@@ -465,10 +528,10 @@
             mut next = $row.numbers
             mut units = []
             for i in 0..($row.before | length) {
-                # lines put in where the old version had none
-                for side in ($sides | where { |side| $side.from == $side.to and $i == $side.from }) {
-                    for line in $side.lines {
-                        $units = ($units | append { kind: $side.name, rows: [ (do $take $next [ $side.name ] (paintLine $line [] --base $side.color --trail $side.color)) ] })
+                # lines added before old line i (with no old lines in the range, all the side's lines)
+                for side in $sides {
+                    for line in (if ($side.paired | is-empty) { if $i == $side.from and $side.from == $side.to { $side.below } else { [] } } else if $i == $side.first { $side.above } else { [] }) {
+                        $units = ($units | append { kind: $side.name, rows: [ (do $take $next [ $side.name ] (do $whole $side $line)) ] })
                         $next = (do $used $next [ $side.name ])
                     }
                 }
@@ -476,33 +539,38 @@
                 let old = ($row.before | get $i)
                 let chars = (lineChars $old)
                 let touching = ($sides | where { |side| $i >= $side.from and $i < $side.to })
-                let keeping = ($sides | where { |side| $side.name not-in $touching.name } | get name)
-                # the old line: the sides that did not touch it still have it
-                let first = if ($touching | length) < 2 {
-                    paintLine $old []
-                } else {
-                    # what each side took out of it: a part (the line it put in place is compared), or all of it
-                    let taken = ($touching | each { |side| if $side.paired { diffRange $chars (lineChars ($side.lines | get ($i - $side.from))) } else { { from: 0, to: ($chars | length) } } })
-                    paintLine $old (removedSpans ($chars | length) $taken.0 $taken.1) --base $REPORT_COLOR.darkGray
-                }
-                mut rows = [ (do $take $next $keeping $first) ]
-                $next = (do $used $next $keeping)
-                mut after = []
-                let new = ($touching | where paired | each { |side| $side.lines | get ($i - $side.from) })
-                if ($new | length) == 2 and $new.0 == $new.1 {
-                    # both sides put the same line here: once, with both numbers
-                    $rows = ($rows | append (do $take $next [ remote local ] (paintLine $new.0 [ (diffRange (lineChars $new.0) $chars | insert color $REPORT_COLOR.blueBright) ] --dots --trail $REPORT_COLOR.blueBright)))
+                if ($touching | is-empty) {
+                    $units = ($units | append { kind: "", rows: [ (do $take $next [ remote local ] (paintLine $old [])) ] })
                     $next = (do $used $next [ remote local ])
-                } else {
-                    for side in $touching {
-                        let lines = if $side.paired { [ ($side.lines | get ($i - $side.from)) ] } else if $i == $side.to - 1 { $side.lines } else { [] }
-                        for line in $lines {
-                            let text = if $side.paired {
-                                paintLine $line [ (diffRange (lineChars $line) $chars | insert color $side.color) ] --dots --trail $side.color
-                            } else { paintLine $line [] --base $side.color --trail $side.color }
-                            let shown = (do $take $next [ $side.name ] $text)
-                            if $side.paired { $rows = ($rows | append $shown) } else { $after = ($after | append { kind: $side.name, rows: [ $shown ] }) }
-                            $next = (do $used $next [ $side.name ])
+                    continue
+                }
+                # each side here: touched (changed or deleted this line), line (what it has in place of it;
+                # null: nothing, or not one line for one), taken (what it took out of the old line)
+                let here = ($sides | each { |side|
+                    let touched = $side.name in $touching.name
+                    let line = if $touched and $i >= $side.first { $side.paired | get -o ($i - $side.first) } else { null }
+                    let taken = if not $touched { { from: 0, to: 0 } } else if $line == null { { from: 0, to: ($chars | length) } } else { diffRange $chars (lineChars $line) }
+                    # the spaces and tabs at the end of the old line are gone as well
+                    let untailed = $touched and ($line == null or ($line | str substring ($line | str replace --regex '[ \t]+$' "" | str length)..) != ($old | str substring ($chars | str join | str length)..))
+                    $side | merge { touched: $touched, line: $line, taken: $taken, untailed: $untailed }
+                })
+                let tail = if $here.0.untailed and $here.1.untailed { $REPORT_COLOR.red } else if $here.0.untailed { $REPORT_COLOR.darkYellow } else if $here.1.untailed { $REPORT_COLOR.darkGreen } else { null }
+                mut rows: list<any> = [ { remote: null, local: null, text: (paintLine $old (removedSpans ($chars | length) $here.0.taken $here.1.taken) --base $REPORT_COLOR.darkGray --dots --old --trail $tail) } ]
+                mut after: list<any> = []
+                for side in ($here | enumerate) {
+                    let name = $side.item.name
+                    if not $side.item.touched {
+                        $rows = ($rows | append (do $take $next [ $name ] (paintLine $old [])))
+                        $next = (do $used $next [ $name ])
+                    } else if $side.item.line != null {
+                        let other = ($here | get (1 - $side.index) | get line)
+                        $rows = ($rows | append (do $take $next [ $name ] (paintLine $side.item.line (sideSpans $side.item.line $chars $other $side.item.color) --dots --trail $side.item.color)))
+                        $next = (do $used $next [ $name ])
+                    }
+                    if $side.item.touched and $i == $side.item.to - 1 {
+                        for added in $side.item.below {
+                            $after = ($after | append { kind: $name, rows: [ (do $take $next [ $name ] (do $whole $side.item $added)) ] })
+                            $next = (do $used $next [ $name ])
                         }
                     }
                 }

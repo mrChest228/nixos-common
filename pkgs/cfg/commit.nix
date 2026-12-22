@@ -1,32 +1,29 @@
 { vars }:
 ''
-        # Usage: cfg commit [message] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d) <no|short|full>]
-        #        cfg commit [-m <message>] <paths...>   only these files and directories (cfg status lists what changed)
-        # Without a message the commit is named "<HOST>: Commit <date and time>" (buildMessage).
-        # Words without -m: one word that is not a path is the message. Words that all are paths (a file or a
-        # directory of a config repository, a mask) are what to commit, under the automatic name. Anything
-        # else needs -m. A word that is a config repository itself stands for --host: cfg commit /etc/nixos/VICTUS
-        # commits that host and common, as cfg commit --host VICTUS does.
+        # The message is the one word before the flags; without it the commit is named
+        # "<HOST>: Commit <date and time>" (buildMessage). -p: only these files, directories and masks, every
+        # word up to the next flag or the end (cfg status lists what changed).
         # --diff is "no" unless given: the commit is made without a question, so the lines would be shown when
         # nothing can be done about them. cfg status -d short shows them before, cfg status -0 the commit after.
         # What stops the sync before the commit (a conflict with remote, remote changes to files that stay
         # uncommitted) does not stop the commit: it is made and kept here until cfg sync.
-        def "main commit" [...words: string, --message(-m): string, --host(-h): string, --all(-a), --single(-s), --no-add(-n), --diff(-d): string, --no-lock, --paths] {
+        const COMMIT_USAGE = "Usage: cfg commit [message] [--paths (-p) <paths...>] [--host (-h) <host|cur|com|path>] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d) <no|short|full>]"
+        # --wrapped: -p takes a list, which a Nushell flag cannot, so the words are read by readArguments
+        def --wrapped "main commit" [...args: string] {
+            let given = (readArguments $args { host: [ "--host" "-h" ], diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ], single: [ "--single" "-s" ], no_add: [ "--no-add" "-n" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { paths: [ "--paths" "-p" ] })
+            if ($given.help? | default false) { print $COMMIT_USAGE; return }
+            let host = $given.host?
+            let all = ($given.all? | default false)
+            let single = ($given.single? | default false)
+            let no_add = ($given.no_add? | default false)
+            let no_lock = ($given.no_lock? | default false)
             if $all and $single { error make { msg: "--all and --single can't be used together" } }
-            let diff = (diffMode $diff "no")
+            let diff = (diffMode $given.diff? "no")
+            if ($given.words | length) > 1 { error make { msg: $"one message, in quotes if it has spaces; paths go after -p: cfg commit \"($given.words | str join ' ')\" or cfg commit ($given.words.0) -p ($given.words | skip 1 | str join ' ')" } }
+            if $given.paths? == [] { error make { msg: "-p needs paths: cfg commit [message] -p <paths...>" } }
+            let message = ($given.words | get -o 0 | if ($in | is-empty) { null } else { $in })
             let base = if $host == null { $env.PWD } else { hostRepo $host }
-            # a word that is a config repository: the --host of this commit (quotes change nothing, the word arrives without them)
-            let roots = if $paths { [] } else { $words | where { |word| let full = ($base | path join $word | path expand); ($full | path exists) and (repoFromPath $full | default "" | path expand) == $full } }
-            if ($roots | length) > 1 or (($roots | is-not-empty) and $host != null) { error make { msg: "one repository at a time: cfg commit --host <host|cur|com|path>, or --all" } }
-            let host = if ($roots | is-empty) { $host } else { $base | path join $roots.0 | path expand }
-            let words = ($words | where { |word| $word not-in $roots })
-            let isPath = { |word: string| let full = ($base | path join $word | path expand); ($word =~ '[*?]') or (($full | path exists) and (repoFromPath $full) != null) }
-            # --paths: how the command passes its arguments to itself under the locks, the message first ("": none)
-            let allPaths = not $paths and ($words | is-not-empty) and ($words | all { |word| do $isPath $word })
-            if not $paths and $message == null and ($words | length) > 1 and not $allPaths { error make { msg: "several arguments: give the message with -m, the rest are the paths to commit" } }
-            let given = if $paths { $words | skip 1 } else if $message != null or $allPaths { $words } else { [] }
-            let message = if $paths { $words.0 | if $in == "" { null } else { $in } } else if $allPaths { $message } else { $message | default ($words | get -o 0) }
-            let paths = ($given | each { |path| $base | path join $path | path expand })
+            let paths = ($given.paths? | default [] | each { |path| $base | path join $path | path expand })
             let target = (currentRepo $host --single=$single)
             let common = "${vars.configPath}/common"
             let doCommon = not ($single and $target != $common)
@@ -44,7 +41,8 @@
                     (if $no_add { [ "--no-add" ] } else { [] })
                     [ "--diff" $diff ]
                 ] | flatten)
-                withRepoLocks wait "cfg commit" $touched commit --no-lock --paths ...$flags -- ($message | default "") ...$paths
+                # the same command under the locks; the paths are absolute by now
+                withRepoLocks wait "cfg commit" $touched commit ...(if $message == null { [] } else { [ $message ] }) --no-lock ...$flags ...(if ($paths | is-empty) { [] } else { [ "--paths" ...$paths ] })
             }
             checkNoForeign
             # read by printLocalDiff, which prints the commits made and pushed here

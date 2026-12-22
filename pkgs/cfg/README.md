@@ -47,11 +47,11 @@ Files of `programs.cfg.diffIgnore` (lock files, secrets) never show lines.
 
 What is changed and not committed. Before it, without paths: `↓ remote`, the commits the last sync or timer
 fetched that are not applied here, and `↑ local`, the commits made here that the fetched branch does not
-have (20 of each at most). Reads only: no lock, no network, so remote is as fresh as the last fetch.
+have, all of them. What is changed and not committed comes after them, in the same report. Reads only: no lock, no network, so remote is as fresh as the last fetch.
 
 | Flag | |
 |---|---|
-| `-N` | a commit instead: `-0` is the last one, `-1` the one before it, as in `cfg rename`. Shows its lock changes and files |
+| `-N` | a commit instead: `-0` is the last one, `-1` the one before it, as in `cfg rename`. Shows its lock changes and files, and nothing else: no remote, no uncommitted changes |
 | `--branch X`, `-b X` | with `-N`: of branch X, without checking it out |
 | `--host`, `--all`, `--diff` | see above |
 
@@ -64,32 +64,31 @@ cfg status -0                   # the last commit
 cfg status -2 -b server -d full # two before the last of branch server, every line
 ```
 
-### `cfg commit [message]`, `cfg commit [-m <message>] <paths...>`
+### `cfg commit [message] [-p <paths...>]`
 
 Syncs, commits, signs, pushes. No message: `HOST: Commit 2026-12-22 21:43:05 +03:00`; `rebuild`, `reconf` and
 `update` commit what is changed the same way, as `HOST: Rebuild <date>`, `HOST: Reconf <date>`, `HOST: Update <date>`. Nothing changed: no commit, the push still runs.
 
 | Flag | |
 |---|---|
-| `--message X`, `-m X` | the message; needed when a message and paths are given together |
+| `--paths ...`, `-p ...` | commit only these files, directories and masks: every word up to the next flag or the end |
 | `--no-add`, `-n` | commit only what `git add` already staged |
 | `--single`, `-s` | only the selected repository, not `common` with it |
 | `--all`, `-a` | `common` and every host's repository |
 | `--host`, `--diff` | see above |
 
-- Words without `-m`: one word that is not a path is the message. Words that all are paths (a file, a directory
-  or a mask of a config repository) are what to commit, under the automatic name: `cfg commit sys '*.nix'`.
-  A path and a message together need `-m`.
-- A word that is a config repository itself stands for `--host`: `cfg commit /etc/nixos/VICTUS` commits that
-  host and `common`. Every host: only `--all`.
+- The message is the first word, in quotes if it has spaces; it is never read as a path. Paths go after
+  `-p`. `-p` without a message: the automatic name.
+- `cfg commit -p /etc/nixos/VICTUS` commits everything changed in that repository. Every host: `--all`.
 - Nothing to commit and the last commit has no known signature: cfg shows that commit and, in a terminal, asks
   whether to sign the history under it (an empty commit `HOST: accepted <hash>`). A signed last commit: nothing happens.
 
 ```
 cfg commit "niri: blur"
-cfg commit -m "niri: blur" hm/niri.nix
-cfg commit -m "nix files" '*.nix' sys/
-cfg commit -h com -m "nix: gc" sys/nix.nix   # from any directory
+cfg commit "niri: blur" -p hm/niri.nix
+cfg commit "nix files" -p '*.nix' sys/
+cfg commit -p sys/fonts.nix                  # HOST: Commit <date>
+cfg commit "nix: gc" -h com -p sys/nix.nix   # from any directory
 cfg commit -n "only what is staged"
 cfg commit "fonts" -d short                  # with the lines of what was committed
 ```
@@ -154,19 +153,26 @@ Repairs owners and modes of the config repositories.
 - A changed line is coloured only where it differs from the line it replaced; a new or removed line, whole.
 - Bright green and bright yellow: what is there now (added here, a side of a conflict). Red and the dark
   colours: what is gone. A marked piece has the colour of the line's sign or number column, never another.
-- A space inside a difference, between two changed characters, is a gray `·` without a background. A space
-  at the edge of a difference (nothing changed next to it on one side) and spaces at the end of a line stand
-  on the background of the change: green when added, red when removed. A tab is ` -> `, four columns, the same way.
+- Spaces and tabs inside a difference, with changed characters on both sides of them (any number of them in
+  a row), are gray `·` and gray ` -> ` without a background. At the edge of a difference (nothing changed
+  next to them on one side) and at the end of a line they stand on the background of the change: green when
+  added, red when removed. A tab is ` -> `, four columns. A wholly new or removed line keeps its spaces; its
+  tabs are still marked.
 - Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`) and do nothing to
   the terminal; a letter of another alphabet posing as Latin inside a Latin word gets the same background.
 - The kernel console (`TERM=linux`): the same 16 colours, backgrounds from the 8 dark ones with black text,
   `v ^ x` instead of `↓ ↑ ✗`. `·` stays: it is in the console fonts and is not a full stop.
 - A conflict has two columns of numbers: remote's (yellow) and the local one (green), `-` where that side has
-  no such line; the space between the columns is never coloured. A row is coloured only in the colours of
-  the sides whose numbers it has. A block is shown old line by old line, the old line first:
-  - both numbers, uncoloured: nobody touched the line. With blue: both sides put the same text there;
-  - one number, uncoloured: the old line, which that side still has; the other side changed or deleted it;
-  - one number, coloured: the line of that side, coloured where it differs from the old one;
-  - no number: the old line that neither side has any more, gray; what remote took out of it is dark yellow,
-    what local took out dark green, what both did red. Deleted by both: whole in red.
+  no such line; the space between the columns is never coloured. A line nobody touched: one uncoloured row
+  with both numbers. A line somebody touched: up to three rows, the old line first:
+  - no number: the old line, gray. What was taken out of it is dark yellow (by remote), dark green (by
+    local), red (by both); a line a side deleted is taken out whole. Spaces taken out are gray `·`, a tab
+    four empty columns on the background (no ` -> `: gray, it would read as code);
+  - remote's number: remote's line now. Uncoloured: remote left the old line as it was. Yellow where it
+    differs from the old line. No row: remote deleted the line;
+  - the local number: the same for local, in green.
+  Blue in a side's row is what the other side put in as well, at the same place. The two rows are printed
+  even when their text is the same. Added lines with no old line to stand under: whole in the side's colour.
+- The kernel console has no bright backgrounds, and its dark yellow is brown by default: remote's marked
+  spaces look orange there until the console palette is changed (`console.colors`).
 - More than 8 lines of one kind in a row: the first 4, `...`, the last 4. `...` stands outside the columns.

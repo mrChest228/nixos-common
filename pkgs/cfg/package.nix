@@ -4,7 +4,7 @@
 # Called by update, rebuild and reconf for commits and permissions.
 # Every command with its flags and examples: README.md in this directory. In short:
 #   cfg status [paths...] [-N [-b <branch>]] [-d <no|short|full>]   what is not committed, or the commit N back
-#   cfg commit [message] | -m <message> <paths...>                  sync, commit, sign, push
+#   cfg commit [message] [-p <paths...>]                           sync, commit, sign, push
 #   cfg rename <message> [-N]                                       rename the last commit or the one N before it
 #   cfg sync [-b <branch>] [-a] [-q]                                fetch, rebase, push
 #   cfg hold | unhold [target], cfg hold-list                       pause and resume fetch/push of a repository

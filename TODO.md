@@ -1,8 +1,8 @@
 # TODO
 
-One list for everything that is not done: tasks, reminders, postponed ideas, rejected ideas and the reasons
-behind decisions already taken. Small TODOs tied to one line stay next to that line (`grep -rn TODO`); their
-summary is in "In the code" below. Host-only items stay in this file too until hosts get their own lists.
+Only what is still to do or to decide. Research, comparisons and the reasons behind closed decisions are in
+`NOTES.md`. Small TODOs tied to one line stay next to that line (`grep -rn TODO`); their summary is in
+"In the code" below. Host-only items stay in this file too until hosts get their own lists.
 
 Marks: `[ ]` to do, `[?]` needs a decision or a measurement first, `[~]` postponed on purpose, `[x]` rejected (kept so it is not proposed again).
 
@@ -17,7 +17,6 @@ Marks: `[ ]` to do, `[?]` needs a decision or a measurement first, `[~]` postpon
 
 ## cfg
 
-- [x] A `git` wrapper that waits for cfg. Rejected. Git by hand is not serialized with cfg: a fetch never blocks it (fetch takes no `index.lock`), and the timer takes no lock at all when there is nothing to do. Only while cfg rewrites the worktree (rebase) plain git may answer "index.lock exists" and stop at once. The other way round cfg waits for git's `index.lock` 5 times 3 s and names the process.
 - [ ] `update` updates every input (`nix flake update`). Wanted: only the chosen ones (`nix flake update nixpkgs home-manager ...`), listed in an option next to `programs.cfg.update.enable` (`programs.cfg.update.inputs`), so that inputs pinned on purpose (kernel, drivers) move only by hand.
 - [ ] Known hosts for signatures: when the config is encrypted (sops-nix/agenix), list the other hosts' public keys declaratively in `/root/.ssh/nixos-config-signers`, one `NAME ecdsa-sha2-nistp384 AAAA...` per line (example: `nixos-config-signers.example`). Until then only this host is known, and what another machine pushed is fetched but not taken until `cfg sync` in a terminal accepts it.
 - [ ] Commits without a known signature (GitHub web, a phone). Now: fetched and kept, shown with their lines, not taken; the service says so once; `cfg sync` in a terminal shows them and takes them after the user's password; a later commit of a known host on top takes them without a question. Open: an approval that does not need a terminal on every machine (for the server: approve once on the laptop with a signed empty commit, `cfg approve`), and a notice on the laptop that names the commit.
@@ -28,17 +27,11 @@ Marks: `[ ]` to do, `[?]` needs a decision or a measurement first, `[~]` postpon
 - [ ] Test not written: the same commit rehashed on remote and renamed here (`cfg rename`) before a sync. See what the report says and how it is resolved; add a fixture.
 - [ ] Upload each host's public signing key to GitHub as a *signing key* (Settings, SSH and GPG keys). Gives the green "Verified" mark there and nothing else; cfg does not use it. The private key never leaves `/root/.ssh`.
 - [ ] The `HOST: ` prefix of commit messages. cfg shows the host by signature and hides the equal prefix. The prefix stays for GitHub and IDEs, which show "Verified" only for keys uploaded to the account as signing keys and never show a name of ours. Drop it once that stops mattering.
-- [x] `nix-verify --sigs-needed 1` and the local signing key. Removed: see Store integrity.
 - [~] Fetch before taking the lock. Done so far: the timer asks origin with `ls-remote` without a lock and locks only the repositories that have something to do. The fetch itself still runs under the lock, because it writes into the repository.
 - [ ] Manual `cfg sync` still walks the repositories one after another (it may print conflicts and must stay readable). The timer sync already does common first, then the rest at once.
 - [ ] iets issue: pure evaluation refuses a local input outside the flake (`git+file:` locked by rev included), so every `nh os/home` call passes `--impure`. Draft: `iets-issue.md`. Goal: drop `--impure`.
 - [ ] Notifications were tested only against a fake `notify-send`; check on the laptop that they reach the notification center, and what happens with no graphical session.
 - [~] `cfg commit`/`rename` on a held repository asking "press Enter to keep holding". Not done on purpose: a stray key press would lift the hold, and the hold reminder (once, after an hour of hold with no file changed for an hour) already covers a forgotten hold.
-- [x] `cfg hold list`, `cfg hold --host list`. Replaced by the separate command `cfg hold-list`; the rule for every such clash: a listing gets its own hyphenated command, the words after a command stay free for names.
-- [x] `cfg sync-off` / `sync-on`. Rejected: `systemctl stop cfg-sync.timer` / `systemctl start cfg-sync.timer` by hand. To stop one repository there is `cfg hold`.
-- [x] Repository names for cfg in `vars`. Rejected: whatever is cloned under the config path is synchronized, access is decided by which repositories get the host's deploy key.
-- [x] Rewriting cfg in Rust. Measured: about 14 ms and 30 MB per run (10% of a sync) for 2-3 times the code. Stays Nushell.
-- [x] Protected branches on GitHub. Rejected: they break `cfg rename` (an intended history rewrite).
 
 ## Store integrity
 
@@ -69,14 +62,10 @@ Done: `nix-verify` (weekly by default; daily on a server, see Server) re-reads e
     - My idea, to keep: no OOM kill; a thread that asks for memory when there is none is frozen until the kernel frees some elsewhere. What exists: with overcommit the failure comes not from `malloc` but from the write to a page, where there is no error to return, hence the kill. cgroup v2 `memory.high` does freeze-and-reclaim (throttles the group instead of killing it), `memory.max` kills; systemd-oomd kills by pressure. To try: `MemoryHigh=` on the user slice or on heavy units so that they slow down instead of dying. A deadlock is possible when everything waits and nothing frees, so some killer stays as the last resort.
     - Languages: Rust (`try_reserve`, fallible allocation), Zig (every allocation returns an error) and C can handle ENOMEM; it only fires under overcommit 2 or a cgroup/ulimit limit. To look at once, not a task.
 - [~] zswap command in Nushell (zswap-cli is not installed and not wanted): one coloured table from `/sys/module/zswap/parameters`, `/sys/kernel/debug/zswap` and `/proc/meminfo` (stored, compressed size, ratio, pool limit, rejected and written-back pages), plus switches for compressor, pool percent, shrinker. First list what zramctl could do that is missing here.
-- [ ] Conflict view, what others do (looked at 2026-12): git prints the three versions whole (`zdiff3`); delta 0.23 turns them into two diffs, "ancestor -> HEAD" and "ancestor -> remote", one under the other; jj 0.48 shows one side whole and the other as a diff from the base; mergiraf 0.20 merges by syntax (knows Nix) but left "remote 1-8, local 5-12" one whole conflict, as git does; `gh` has no conflict view. Nobody interleaves line by line with a number column per side, so cfg keeps its own. To try on the laptop: mergiraf as the merge driver for `*.nix` (fewer conflicts to show at all); `jj`-like "one side + diff of the other" for blocks longer than a screen. lazygit, opencode: not looked at.
+- [ ] Conflict view: try mergiraf as the merge driver for `*.nix`; a "jj-like" view for long blocks. What the other tools print is in `NOTES.md`.
 - [ ] Colours: `main:` and the host name are dark blue (34), nearly unreadable on the black of the kernel console. Either bright blue (94) or a console palette (`console.colors` in NixOS takes 16 colours, so the WezTerm palette can be reused there).
-- [ ] WezTerm "New Year pastel" palette: proposed in chat, not in the config. The four backgrounds cfg takes from the 256 colours (22, 58, 52, 18, 53) are redefined there; re-pick when the palette is final.
-- [?] Deferred, not now: secrets, compared by post-quantum encryption (no encryption without it); nothing is enabled yet. All three encrypt with age, whose post-quantum recipient is `age1pq1...` (hybrid ML-KEM-768 + X25519, `age-keygen -pq`, age 1.3; nixpkgs has 1.3.2). An SSH host key as recipient is never post-quantum, so each needs its own age key file on the host.
-    - sops-nix: sops takes `age1pq1` since 3.12 (nixpkgs: 3.13.3, sops-nix is built with the same). Tried here: encrypts and decrypts. Trap: sops accepts a classical recipient next to a post-quantum one, each gets its own copy of the data key, and the file is then as weak as the classical one; age itself refuses such a mix. Several values per file, templates, the oldest and most used.
-    - [nix-secrets](https://github.com/unnamed-systems/nix-secrets) (the "nix-secret" I remembered): Rust, age crate 0.13 with `age::pq`, `nix-secrets keygen --pq`; refuses the mix like age. NixOS, Home Manager, nix-darwin, Hjem; templates and generators. Young (since 2026-07, about 200 stars): read the code before trusting it. Not tried.
-    - agenix: calls the `age` program, so it depends on which one: age 1.3.2 can, rage in nixpkgs (0.12.1) cannot. One file per secret. Which program its module calls by default: to check.
-    - To decide: sops-nix (mature, but the mix must be forbidden by review of `.sops.yaml`) or nix-secrets (strict, young). In both, what is decrypted lands in `/run` at activation and never in the store.
+- [ ] Terminal palette: the "Olivier" theme if it is found, else a standard pastel one; the console gets its 16 colours from `console.colors`.
+- [?] Deferred: secrets with post-quantum encryption, sops-nix or nix-secrets. The comparison is in `NOTES.md`.
 - [ ] VICTUS: RTX 3050 Ti. Set up by hand, on the laptop, testing each step at once (not remotely, not by Devin). To decide there: `hardware.nvidia-container-toolkit.enable` (not obsolete: it is the current option, it replaced `virtualisation.docker.enableNvidia`; needed only to give the card to containers), PRIME offload, power on battery.
 - [ ] VICTUS: nbfc-linux and my options for it (`sys/options/services/nbfc-linux.nix`, `nbfc-VICTUS.json`). Same rule: by hand on the laptop; a wrong fan curve is not something to push blind.
 - [ ] nix-output-monitor: a total "left to download" line (its open issue #253). 2.2.0 (the pinned one) already shows `done/size` and a bar for every running download, but only inside the dependency graph, which it draws when something is being built; with downloads alone there are only path counters. It has no settings. Until then the total is the line nix prints before it starts ("... MiB download").
@@ -134,18 +123,6 @@ boot.kernel.sysctl = {                 # Apply these runtime settings through sy
 - [~] GParted, every filesystem (see System), tools to repair NixOS and the machine, the Kali tool set.
 - [~] Boot other ISOs from it (Ventoy-like) and be able to change the files of its own system: needs a design (a writable partition next to the image, or the stick installed as a normal NixOS instead of an ISO).
 - Build: `nix build --impure .#nixosConfigurations.installer.config.system.build.isoImage`.
-
-## History: why it is the way it is
-
-- **One repository per host, common exports only `path`.** A single flake would pile up inputs with a different name for every host. Separate repositories give each host its own lock, history, rollback and failure boundary.
-- **Power key in niri, not logind.** While a session runs the compositor owns the key (`XF86PowerOff` -> hibernate in the niri config); logind's `HandlePowerKey` stays only for the ttys, where no compositor runs. Two handlers for one key must not both fire.
-- **Cage + WezTerm vs kmscon.** Not alternatives. kmscon replaces the kernel text console (a getty with fonts and scrollback); Cage is a one-window Wayland compositor, used for a rescue graphical session with a real terminal emulator.
-- **sops-nix vs agenix.** Both decrypt at activation with the host's SSH key. agenix: one file per secret, age only, simpler. sops-nix: several values per file, key groups, templates, more moving parts. Undecided; goes with the hashed password and FIDO2.
-- **iets classic, no Determinate.** Evaluation by iets, builds by the usual nix-daemon. Its pure mode is the reason for `--impure` (see cfg).
-- **Local common.** The host's `common` input is the sibling directory, never `github:`: rebuilds and updates must work offline.
-- **Host key `/root/.ssh/nixos-config`.** One key per host: it reaches the remotes (added as a deploy key only to the repositories this host may touch) and signs the commits cfg makes. cfg also sets the repository's own git config so that git run by hand signs with the same key. A commit is expected to be signed by the host its message starts with (`VICTUS: ...`). Arriving from origin unsigned or signed by an unlisted key (an edit on GitHub, a phone), or signed by a known host under another name, it is taken and flagged with red `!!!` and its lines. Only a commit that carries a known host's name without a known host's signature is a catastrophe: nothing is taken until a person confirms. The public halves are not published either (decision: give nobody material for "this key proves it was me" tricks): each host knows its own key, the others' are listed in `/root/.ssh/nixos-config-signers`. A signature proves the host, not the person.
-- **Hold vs lock.** Hold is a decision of the user ("do not sync this repository"), survives reboots, is skipped silently by the timer. The lock (`.git/cfg.lock`, not git's `index.lock`) only means "another cfg command is working here right now"; a command run by hand waits 5 times 3 s, the timer does not wait. `--no-lock` skips the lock, never the hold.
-- **Dirty repository.** The timer leaves it alone while files change, and 10 minutes after the last change syncs with `rebase --autostash` (the index is kept). A manual `cfg sync` does not wait.
 
 ## In the code
 

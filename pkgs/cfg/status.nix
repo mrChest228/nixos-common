@@ -35,7 +35,7 @@
         def notSynced [repo: string] {
             let fetched = $"($FETCHED_REFS)(repoBranch $repo)"
             if (gitSafe $repo rev-parse -q --verify $fetched | complete | get exit_code) != 0 { return { remote: [], local: [] } }
-            let commits = { |range: string| historyCommits $repo (gitSafe $repo rev-list --reverse --max-count=20 $range | complete | get stdout | lines) }
+            let commits = { |range: string| historyCommits $repo (gitSafe $repo rev-list --reverse $range | complete | get stdout | lines) }
             { remote: (do $commits $"HEAD..($fetched)"), local: (do $commits $"($fetched)..HEAD") }
         }
         # --wrapped: Nushell would refuse -1 as a flag it does not know, so the words are read by readArguments
