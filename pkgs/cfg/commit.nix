@@ -19,7 +19,9 @@
             let no_lock = ($given.no_lock? | default false)
             if $all and $single { error make { msg: "--all and --single can't be used together" } }
             let diff = (diffMode $given.diff? "no")
-            if ($given.words | length) > 1 { error make { msg: $"one message, in quotes if it has spaces; paths go after -p: cfg commit \"($given.words | str join ' ')\" or cfg commit ($given.words.0) -p ($given.words | skip 1 | str join ' ')" } }
+            if ($given.words | length) > 1 { error make { msg: $"one message, in quotes if it has spaces; paths go after -p: cfg commit \"($given.words | str join ' ')\" or cfg commit \"($given.words.0)\" -p ($given.words | skip 1 | each { |word| if ($word | str starts-with '-') { $'./($word)' } else { $word } } | str join ' ')" } }
+            # -p takes a file as it is in the directory, -n what is staged of it: Git cannot commit one staged file alone
+            if $no_add and $given.paths? != null { error make { msg: "-n with -p: -p commits the files as they are now, not what is staged of them; use one of the two" } }
             if $given.paths? == [] { error make { msg: "-p needs paths: cfg commit [message] -p <paths...>" } }
             let message = ($given.words | get -o 0 | if ($in | is-empty) { null } else { $in })
             let base = if $host == null { $env.PWD } else { hostRepo $host }

@@ -50,12 +50,18 @@
             let arrow = if $direction == "remote" { glyph "↓" "v" } else { glyph "↑" "^" }
             print $"($REPORT_INDENT.section)($REPORT_COLOR.section)($arrow) ($direction)($REPORT_COLOR.reset)"
         }
+        # A file name as Git prints it in a patch or a list -> the name. Git puts a name with a tab, a line
+        # break or a quote in it into quotes, with \t and the like, and a tab after a name with a space in a patch.
+        def gitName [printed: string] {
+            let name = ($printed | str replace --regex '\t$' "")
+            if ($name | str starts-with '"') { try { $name | from json } catch { $name } } else { $name }
+        }
         def printFileLine [indent: string, letter: string, path: string, date: string, --dark, --note: string] {
             let mark = (changeMark $letter)
             let color = if $dark { $REPORT_COLOR.darkGray } else { $mark.color }
             let dateText = if ($date | is-empty) { "" } else { $"  ($REPORT_COLOR.darkGray)($date)($REPORT_COLOR.reset)" }
             let noteText = if ($note | is-empty) { "" } else { $"  ($REPORT_COLOR.reset)($note)" }
-            print $"($indent)($color)($mark.text)  (arrows $path $color)($noteText)($REPORT_COLOR.reset)($dateText)"
+            print $"($indent)($color)($mark.text)  (arrows ($path | str replace --all "\t" '\t' | str replace --all "\n" '\n') $color)($noteText)($REPORT_COLOR.reset)($dateText)"
         }
         def printLocalFiles [files: list<record>] {
             for file in $files {
@@ -113,8 +119,12 @@
         def patchRows [patch: string, everything: string, --full] {
             $patch | split row --regex '(?m)^diff --git ' | skip 1 | reduce --fold {} { |block, files|
                 let lines = ($block | lines | skip 1)
-                let path = ($lines | where { |line| $line =~ '^(\+\+\+ b/|--- a/|rename to )' } | last 1 | each { |line| $line | str replace --regex '^(\+\+\+ b/|--- a/|rename to )' "" } | get -o 0)
                 let start = ($lines | enumerate | where { |line| ($line.item | str starts-with "@@") or ($line.item | str starts-with "Binary files") } | get -o 0.index)
+                # the file's name: the last of "--- a/name", "+++ b/name", "rename to name" that is not /dev/null
+                let path = ($lines | take ($start | default 0) | parse --regex '^(?<kind>\+\+\+|---|rename to) (?<name>.*)$' | each { |line|
+                    let name = (gitName $line.name)
+                    if $line.kind == "rename to" { $name } else if $name == "/dev/null" { null } else { $name | str substring 2.. }
+                } | compact | last 1 | get -o 0)
                 if $path == null or $start == null { return $files }
                 mut places = []
                 mut rows = []
@@ -149,15 +159,15 @@
             diffIgnored | each { |glob| $":\(exclude,glob\)**/($glob)" }
         }
         def commitPatch [repo: string, hash: string, --full] {
-            let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...(diffExcluded) | complete | get stdout)
+            let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...(diffExcluded) | complete | get stdout | readable $in)
             patchRows $patch $"git show ($hash | str substring 0..7) --" --full=$full
         }
         # the uncommitted changes under `specs` (paths inside the repository; none: all of it), new files included
         def worktreePatch [repo: string, specs: list<string>, --full] {
             let scope = (if ($specs | is-empty) { [ "." ] } else { $specs }) ++ (diffExcluded)
-            let tracked = (gitSafe $repo -c core.quotePath=false --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout)
+            let tracked = (gitSafe $repo -c core.quotePath=false --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout | readable $in)
             let added = (gitSafe $repo -c core.quotePath=false ls-files --others --exclude-standard -z -- ...$scope | complete | get stdout | split row (char nul) | where { |path| $path != "" } | each { |path|
-                gitSafe $repo -c core.quotePath=false --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout
+                gitSafe $repo -c core.quotePath=false --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout | readable $in
             } | str join)
             patchRows ($tracked + $added) "cfg status -d full" --full=$full
         }
@@ -196,7 +206,7 @@
         def charCode [char: string] {
             let bytes = ($char | into binary | encode hex | str lowercase)
             if $char =~ '[\x00-\x08\x0a-\x1f\x7f-\x9f]' { return ('\x' + ($bytes | str substring (-2)..)) }
-            if $char !~ '[\u{a0}\u{ad}\u{200b}-\u{200f}\u{2028}-\u{202e}\u{2060}-\u{2064}\u{feff}]' { return null }
+            if $char !~ '[\u{a0}\u{ad}\u{34f}\u{61c}\u{180e}\u{2000}-\u{200f}\u{2028}-\u{202f}\u{205f}-\u{206f}\u{3000}\u{feff}]' { return null }
             # UTF-8 of two or three bytes back to the number of the character
             let b = ($char | into binary | into int --endian big)
             let number = if ($bytes | str length) == 4 { (($b // 256) mod 32) * 64 + ($b mod 64) } else { (($b // 65536) mod 16) * 4096 + ((($b // 256) mod 64) * 64) + ($b mod 64) }
@@ -271,10 +281,10 @@
                 $at = $to
             }
             $out += (paintPiece $chars $at $kept $base false $posing $alone false)
-            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { spaceDot } } | str join)
+            let tail = ($chars | skip $kept | each { |char| if $char != "\t" { spaceDot } else if $old { "    " } else { $TAB_MARK } } | str join)
             if $tail == "" { $out } else { $"($out)(markStyle $trail)($tail)($REPORT_COLOR.reset)" }
         }
-        # row index -> the text of the row it replaces or is replaced by: n removed lines directly followed by n added ones
+        # row index -> the text of the row it replaces or is replaced by, among removed lines directly followed by added ones
         def replacedRows [rows: list<record>] {
             mut pairs = {}
             mut minus = []
@@ -286,10 +296,17 @@
                 } else if ($text | str starts-with "+") and ($minus | is-not-empty) {
                     $plus = ($plus | append $entry.index)
                 } else {
-                    if ($minus | is-not-empty) and ($minus | length) == ($plus | length) {
-                        for i in 0..<($minus | length) {
-                            $pairs = ($pairs | upsert ($minus | get $i | into string) ($rows | get ($plus | get $i) | get text) | upsert ($plus | get $i | into string) ($rows | get ($minus | get $i) | get text))
+                    # as many added as removed: one for one. Else an added line pairs with the next removed one it is similar to
+                    mut next = 0
+                    for added in ($plus | enumerate) {
+                        let new = ($rows | get $added.item | get text)
+                        let found = if ($minus | length) == ($plus | length) { $added.index } else {
+                            $minus | enumerate | skip $next | where { |old| similarLines ($rows | get $old.item | get text | str substring 1..) ($new | str substring 1..) } | get -o 0.index
                         }
+                        if $found == null { continue }
+                        $next = $found + 1
+                        let old = ($minus | get $found)
+                        $pairs = ($pairs | upsert ($old | into string) $new | upsert ($added.item | into string) ($rows | get $old | get text))
                     }
                     $minus = (if ($text | str starts-with "-") { [ $entry.index ] } else { [] })
                     $plus = []
@@ -327,12 +344,24 @@
                 print $"($number)($color)($sign)($REPORT_COLOR.reset)($shown)"
             }
         }
+        const MARKER_SIZE = 40
+        # what Git printed, as text: bytes that are not UTF-8 become the replacement character
+        def readable [output: any] {
+            if ($output | describe) == "binary" { $output | decode utf-8 } else { $output }
+        }
         # A merged file with Git's conflict markers (diff3 style) -> { rows, remotePath, localPath }.
         # rows, in the order they are printed: { kind: "block", before, remote, local } with the lines of the
         # three versions, { kind: "plain", text } for the two unchanged lines around a block, { kind: "gap" }
         # for what is left out. A block and a plain row carry their line numbers in remote's and in the local file.
         # Git adds ":path" to a marker when the file is named differently on the two sides.
-        def conflictBlocks [text: string] {
+        # --size: how many characters a marker has; without it, as many as the first marker of the file (a
+        # file may ask for its own number in .gitattributes). --merged: the file is left by `git merge`,
+        # which puts the local version first; a rebase and merge-tree put remote's first.
+        def conflictBlocks [text: string, --size: int, --merged] {
+            let size = ($size | default ($text | parse --regex '(?m)^(?<mark><{7,}) ' | get -o 0.mark | default "<<<<<<<" | str length))
+            let mark = { |char: string| "" | fill --character $char --width $size }
+            let starts = { open: $"(do $mark '<') ", before: (do $mark "|"), middle: (do $mark "="), close: $"(do $mark '>') " }
+            let order = if $merged { [ local remote ] } else { [ remote local ] }
             mut all = []
             mut remotePath = ""
             mut localPath = ""
@@ -340,18 +369,18 @@
             mut numbers = { remote: 1, local: 1 }
             mut block = {}
             for line in ($text | lines) {
-                if ($line | str starts-with "<<<<<<< ") {
+                if ($line | str starts-with $starts.open) {
                     $block = { kind: "block", numbers: $numbers, before: [], remote: [], local: [] }
-                    $side = "remote"
-                    $remotePath = ($line | parse --regex '^<<<<<<< [^:]+:(?<path>.+)$' | get -o 0.path | default "")
-                } else if $side != "" and ($line | str starts-with "|||||||") {
+                    $side = $order.0
+                    $remotePath = ($line | parse --regex '^<+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
+                } else if $side != "" and ($line | str starts-with $starts.before) {
                     $side = "before"
-                } else if $side != "" and $line == "=======" {
-                    $side = "local"
-                } else if $side != "" and ($line | str starts-with ">>>>>>> ") {
+                } else if $side != "" and $line == $starts.middle {
+                    $side = $order.1
+                } else if $side != "" and ($line | str starts-with $starts.close) {
                     $all = ($all | append $block)
                     $side = ""
-                    $localPath = ($line | parse --regex '^>>>>>>> [^:]+:(?<path>.+)$' | get -o 0.path | default "")
+                    $localPath = ($line | parse --regex '^>+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
                 } else if $side == "" {
                     $all = ($all | append { kind: "plain", numbers: $numbers, text: $line })
                     $numbers = { remote: ($numbers.remote + 1), local: ($numbers.local + 1) }
@@ -386,7 +415,7 @@
             let end = ($fields | enumerate | where { |field| $field.index > 0 and $field.item == "" } | get -o 0.index | default ($fields | length))
             let stages = ($fields | take $end | skip 1 | each { |entry|
                 let parts = ($entry | split row (char tab))
-                { path: $parts.1, side: ($parts.0 | split row " " | get 2) }
+                { path: ($parts | skip 1 | str join (char tab)), side: ($parts.0 | split row " " | get 2), id: ($parts.0 | split row " " | get 1) }
             })
             # after the files: <number of paths> <paths> <type> <sentence>, for every remark of Git
             mut remarks = []
@@ -403,12 +432,20 @@
                 let names = ($twice | where { |remark| $remark.paths.0 == $path } | get -o 0.paths)
                 let entry = { path: $path, sides: $sides, remoteName: ($names | get -o 1 | default ""), localName: ($names | get -o 2 | default ""), remark: ($remarks | where { |remark| $path in $remark.paths } | get -o 0.text | default "") }
                 if "2" in $sides and "3" in $sides {
-                    $entry | merge (conflictBlocks (gitSafe $repo cat-file blob $"($fields.0):($path)" | complete | get stdout))
+                    let merged = (conflictBlocks (readable (gitSafe $repo cat-file blob $"($fields.0):($path)" | complete | get stdout)))
+                    # The lines come from a merge of the three versions with markers no line of a file looks
+                    # like; the file Git merged gives only the names. Without an old version: that file.
+                    let ids = ([ "2" "1" "3" ] | each { |side| $stages | where path == $path and side == $side | get -o 0.id })
+                    let rows = if ($ids | length) < 3 { $merged.rows } else {
+                        (conflictBlocks --size $MARKER_SIZE (readable (gitSafe $repo merge-file --object-id -p --diff3 $"--marker-size=($MARKER_SIZE)" ...$ids | complete | get stdout))).rows
+                    }
+                    $entry | merge $merged | merge { rows: $rows }
                 } else {
                     # one side deleted the file: the other side's file, whole, as one block
                     let side = if "2" in $sides { "remote" } else { "local" }
                     let text = (gitSafe $repo cat-file blob $"(if $side == "remote" { $remote } else { $local }):($path)" | complete | get stdout)
-                    let lines = if ($text | describe) == "string" and not ($text | str contains (char nul)) { $text | lines } else { [] }
+                    let text = (readable $text)
+                    let lines = if ($text | str contains (char nul)) { [] } else { $text | lines }
                     $entry | merge { remotePath: "", localPath: "", rows: (if ($lines | is-empty) { [] } else { [ ({ kind: "block", numbers: { remote: 1, local: 1 }, before: [], remote: [], local: [] } | upsert $side $lines) ] }) }
                 }
             })
@@ -446,44 +483,45 @@
                 if $color == null { null } else { { from: $piece.0, to: $piece.1, color: $color } }
             } | compact
         }
-        # What one side did to the old lines of a block: the old lines from `from` up to `to` became `lines`
-        # (found as in diffRange: whatever is equal at the start and at the end of the two versions is kept).
-        # Old and new lines are paired one for one. When their numbers differ, the shorter list is laid
-        # against the part of the longer one it shares most characters with, and what is left over is
-        # deleted lines (old) or added ones (new):
-        #   first   the first old line that has a pair;  paired  the new lines of the pairs
-        #   above, below   the lines added before the first pair and after the last
+        # whether a new line is the old one edited rather than another line: at least half of the longer of
+        # the two is the same at their start and end
+        def similarLines [old: string, new: string] {
+            let a = (lineChars $old)
+            let b = (lineChars $new)
+            let differs = (diffRange $a $b)
+            let shared = ($a | length) - ($differs.to - $differs.from)
+            $a == $b or ($shared > 0 and $shared * 2 >= ([ ($a | length) ($b | length) ] | math max))
+        }
+        # What one side did to the old lines of a block: the old lines from `from` up to `to` became other
+        # lines (found as in diffRange: whatever is equal at the start and at the end of the two versions is kept).
+        #   at     for every old line of the range: { line: what it became (null: deleted), above: the lines
+        #          added before it }
+        #   below  the lines added after the last old line that has a pair
+        # As many new lines as old ones: one for one, in order. Else each new line, in order, is the next old
+        # line it is similar to (similarLines), or an added line if there is none.
         def sideChange [before: list<string>, side: list<string>] {
             let range = (diffRange $before $side)
             let old = ($before | skip $range.from | take ($range.to - $range.from))
             let lines = ($side | skip $range.from | take (($side | length) - (($before | length) - $range.to) - $range.from))
-            let pairs = ([ ($old | length) ($lines | length) ] | math min)
-            let more = ($lines | length) > ($old | length)
-            let shared = { |offset: int|
-                0..<$pairs | each { |j|
-                    let a = (lineChars ($old | get (if $more { $j } else { $j + $offset })))
-                    let b = (lineChars ($lines | get (if $more { $j + $offset } else { $j })))
-                    let differs = (diffRange $a $b)
-                    ($a | length) - ($differs.to - $differs.from)
-                } | math sum
+            if ($old | length) == ($lines | length) { return ($range | merge { at: ($lines | each { |line| { line: $line, above: [] } }), below: [] }) }
+            mut pairs = {}
+            mut added = []
+            mut next = 0
+            for line in $lines {
+                let found = ($old | enumerate | skip $next | where { |entry| similarLines $entry.item $line } | get -o 0.index)
+                if $found == null { $added = ($added | append $line); continue }
+                $pairs = ($pairs | insert ($found | into string) { line: $line, above: $added })
+                $added = []
+                $next = $found + 1
             }
-            let offset = if $pairs == 0 { 0 } else {
-                0..(($old | length) - ($lines | length) | math abs) | reduce --fold { at: 0, shared: -1 } { |at, best|
-                    let found = (do $shared $at)
-                    if $found > $best.shared { { at: $at, shared: $found } } else { $best }
-                } | get at
-            }
-            let skipped = if $more { $offset } else { 0 }
-            $range | merge {
-                first: ($range.from + (if $more { 0 } else { $offset }))
-                paired: ($lines | skip $skipped | take $pairs)
-                above: (if $pairs == 0 { [] } else { $lines | take $skipped })
-                below: ($lines | skip (if $pairs == 0 { 0 } else { $skipped + $pairs }))
-            }
+            let pairs = $pairs
+            $range | merge { at: (0..<($old | length) | each { |i| $pairs | get -o ($i | into string) | default { line: null, above: [] } }), below: $added }
         }
         # where a side's new line differs from the old one, for paintLine: in the side's colour. Blue is what
-        # the other side's new line (null: it has none here) put in as well: the start of the two changes if
-        # they start at the same place of the old line, and their end if they end at the same place.
+        # the other side's new line (null: it has none here) put in as well: the same character as far from
+        # the start of what the two put in, if they start at the same place of the old line, or as far from
+        # its end, if they end at the same place. Three such characters in a row at least, or it is chance;
+        # at the very start and end one is enough.
         def sideSpans [line: string, old: list<string>, other: any, color: string] {
             let mine = (lineChars $line)
             let changed = (diffRange $mine $old)
@@ -491,14 +529,19 @@
             let theirs = (lineChars $other)
             let their = (diffRange $theirs $old)
             let put = ($mine | skip $changed.from | take ($changed.to - $changed.from))
-            let own = (diffRange $put ($theirs | skip $their.from | take ($their.to - $their.from)))
-            let from = $changed.from + (if $changed.from == $their.from { $own.from } else { 0 })
-            let to = if ($mine | length) - $changed.to == ($theirs | length) - $their.to { $changed.from + $own.to } else { $changed.to }
-            [
-                { from: $changed.from, to: $from, color: $REPORT_COLOR.blueBright }
-                { from: $from, to: ([ $to $from ] | math max), color: $color }
-                { from: ([ $to $from ] | math max), to: $changed.to, color: $REPORT_COLOR.blueBright }
-            ] | where { |span| $span.from < $span.to }
+            let theirPut = ($theirs | skip $their.from | take ($their.to - $their.from))
+            let sameStart = $changed.from == $their.from
+            let shift = if ($mine | length) - $changed.to == ($theirs | length) - $their.to { ($theirPut | length) - ($put | length) } else { null }
+            # runs of characters that are common or not: { from, to, common }
+            let runs = ($put | enumerate | reduce --fold [] { |char, runs|
+                let common = ($sameStart and ($theirPut | get -o $char.index) == $char.item) or ($shift != null and $char.index + $shift >= 0 and ($theirPut | get -o ($char.index + $shift)) == $char.item)
+                let last = ($runs | last 1 | get -o 0)
+                if $last != null and $last.common == $common { ($runs | drop 1) ++ [ ($last | upsert to ($char.index + 1)) ] } else { $runs ++ [ { from: $char.index, to: ($char.index + 1), common: $common } ] }
+            })
+            $runs | each { |run|
+                let blue = $run.common and ($run.to - $run.from >= 3 or $run.from == 0 or $run.to == ($put | length))
+                { from: ($changed.from + $run.from), to: ($changed.from + $run.to), color: (if $blue { $REPORT_COLOR.blueBright } else { $color }) }
+            }
         }
         # One block of a conflict -> what is printed for it, old line by old line, as units { kind, rows }
         # with rows of { remote, local: the number in that column or null, text }. For every old line that
@@ -514,11 +557,9 @@
         # none) has them whole in its colour, after the last old line of the range (kind "remote"/"local").
         def blockUnits [row: record] {
             let sides = [ remote local ] | each { |name| sideChange $row.before ($row | get $name) | insert name $name | insert color ($CONFLICT_SIDES | where name == $name | get 0.color) }
-            # an added line, whole in the side's colour; blue if the other side added the same line
-            let whole = { |side: record, line: string|
-                let other = ($sides | where name != $side.name | get 0)
-                let color = if $line in ($other.above ++ $other.below) { $REPORT_COLOR.blueBright } else { $side.color }
-                paintLine $line [ { from: 0, to: ($line | split chars | length), color: $color } ] --dots --trail $color
+            # the lines a side added before old line i (after the last one: i is the number of old lines)
+            let added = { |side: record, i: int|
+                (if $i >= $side.from and $i < $side.to { $side.at | get ($i - $side.from) | get above } else { [] }) ++ (if $i == $side.to { $side.below } else { [] })
             }
             # the row of a line that `names` have: their next numbers, which are then used up
             let take = { |next: record, names: list<string>, text: string|
@@ -528,11 +569,14 @@
             mut next = $row.numbers
             mut units = []
             for i in 0..($row.before | length) {
-                # lines added before old line i (with no old lines in the range, all the side's lines)
-                for side in $sides {
-                    for line in (if ($side.paired | is-empty) { if $i == $side.from and $side.from == $side.to { $side.below } else { [] } } else if $i == $side.first { $side.above } else { [] }) {
-                        $units = ($units | append { kind: $side.name, rows: [ (do $take $next [ $side.name ] (do $whole $side $line)) ] })
-                        $next = (do $used $next [ $side.name ])
+                # the added lines, whole in the side's colour; blue if the other side added the same line here
+                for side in ($sides | enumerate) {
+                    let theirs = (do $added ($sides | get (1 - $side.index)) $i)
+                    for line in (do $added $side.item $i | enumerate) {
+                        let color = if ($theirs | get -o $line.index) == $line.item { $REPORT_COLOR.blueBright } else { $side.item.color }
+                        let text = (paintLine $line.item [ { from: 0, to: ($line.item | split chars | length), color: $color } ] --dots --trail $color)
+                        $units = ($units | append { kind: $side.item.name, rows: [ (do $take $next [ $side.item.name ] $text) ] })
+                        $next = (do $used $next [ $side.item.name ])
                     }
                 }
                 if $i == ($row.before | length) { break }
@@ -548,7 +592,7 @@
                 # null: nothing, or not one line for one), taken (what it took out of the old line)
                 let here = ($sides | each { |side|
                     let touched = $side.name in $touching.name
-                    let line = if $touched and $i >= $side.first { $side.paired | get -o ($i - $side.first) } else { null }
+                    let line = if $touched { $side.at | get ($i - $side.from) | get line } else { null }
                     let taken = if not $touched { { from: 0, to: 0 } } else if $line == null { { from: 0, to: ($chars | length) } } else { diffRange $chars (lineChars $line) }
                     # the spaces and tabs at the end of the old line are gone as well
                     let untailed = $touched and ($line == null or ($line | str substring ($line | str replace --regex '[ \t]+$' "" | str length)..) != ($old | str substring ($chars | str join | str length)..))
@@ -556,7 +600,6 @@
                 })
                 let tail = if $here.0.untailed and $here.1.untailed { $REPORT_COLOR.red } else if $here.0.untailed { $REPORT_COLOR.darkYellow } else if $here.1.untailed { $REPORT_COLOR.darkGreen } else { null }
                 mut rows: list<any> = [ { remote: null, local: null, text: (paintLine $old (removedSpans ($chars | length) $here.0.taken $here.1.taken) --base $REPORT_COLOR.darkGray --dots --old --trail $tail) } ]
-                mut after: list<any> = []
                 for side in ($here | enumerate) {
                     let name = $side.item.name
                     if not $side.item.touched {
@@ -567,14 +610,8 @@
                         $rows = ($rows | append (do $take $next [ $name ] (paintLine $side.item.line (sideSpans $side.item.line $chars $other $side.item.color) --dots --trail $side.item.color)))
                         $next = (do $used $next [ $name ])
                     }
-                    if $side.item.touched and $i == $side.item.to - 1 {
-                        for added in $side.item.below {
-                            $after = ($after | append { kind: $name, rows: [ (do $take $next [ $name ] (do $whole $side.item $added)) ] })
-                            $next = (do $used $next [ $name ])
-                        }
-                    }
                 }
-                $units = ($units | append { kind: ($touching.name | str join "+"), rows: $rows }) ++ $after
+                $units = ($units | append { kind: ($touching.name | str join "+"), rows: $rows })
             }
             $units
         }
@@ -660,8 +697,8 @@
             for entry in ($rows | enumerate) {
                 let parts = ($entry.item | split row (char tab))
                 let letter = ($parts | first | str substring 0..0)
-                let newPath = ($parts | last)
-                let path = if $letter in [ "R" "C" ] { $"($parts | get 1) -> ($newPath)" } else { $newPath }
+                let newPath = (gitName ($parts | last))
+                let path = if $letter in [ "R" "C" ] { $"(gitName ($parts | get 1)) -> ($newPath)" } else { $newPath }
                 let stat = ($stats | get -o $entry.index | default "" | split row (char tab))
                 let counts = if $letter == "T" or ($stat | length) < 2 or $stat.0 == "-" { "" } else {
                     $" ($REPORT_COLOR.white)\(($REPORT_COLOR.green)+($stat.0)($REPORT_COLOR.reset) ($REPORT_COLOR.red)-($stat.1)($REPORT_COLOR.reset)($REPORT_COLOR.white)\)($REPORT_COLOR.reset)"

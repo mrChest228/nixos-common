@@ -71,8 +71,8 @@ Syncs, commits, signs, pushes. No message: `HOST: Commit 2026-12-22 21:43:05 +03
 
 | Flag | |
 |---|---|
-| `--paths ...`, `-p ...` | commit only these files, directories and masks: every word up to the next flag or the end |
-| `--no-add`, `-n` | commit only what `git add` already staged |
+| `--paths ...`, `-p ...` | commit only these files, directories and masks: every word up to the next flag or the end. A name that starts with `-`: after `--` or as `./-name` |
+| `--no-add`, `-n` | commit only what `git add` already staged; not with `-p`, which takes the files as they are now |
 | `--single`, `-s` | only the selected repository, not `common` with it |
 | `--all`, `-a` | `common` and every host's repository |
 | `--host`, `--diff` | see above |
@@ -158,7 +158,7 @@ Repairs owners and modes of the config repositories.
   next to them on one side) and at the end of a line they stand on the background of the change: green when
   added, red when removed. A tab is ` -> `, four columns. A wholly new or removed line keeps its spaces; its
   tabs are still marked.
-- Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`) and do nothing to
+- Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`, `\u{2066}`) and do nothing to
   the terminal; a letter of another alphabet posing as Latin inside a Latin word gets the same background.
 - The kernel console (`TERM=linux`): the same 16 colours, backgrounds from the 8 dark ones with black text,
   `v ^ x` instead of `↓ ↑ ✗`. `·` stays: it is in the console fonts and is not a full stop.
@@ -171,8 +171,17 @@ Repairs owners and modes of the config repositories.
   - remote's number: remote's line now. Uncoloured: remote left the old line as it was. Yellow where it
     differs from the old line. No row: remote deleted the line;
   - the local number: the same for local, in green.
-  Blue in a side's row is what the other side put in as well, at the same place. The two rows are printed
-  even when their text is the same. Added lines with no old line to stand under: whole in the side's colour.
+  Blue in a side's row is what the other side put in as well, at the same place: the same characters as far
+  from the start or from the end of what the two put in (three in a row at least, one at the very start or
+  end). The two rows are printed even when their text is the same.
+  Added lines with no old line to stand under: whole in the side's colour, before the old line they were put
+  in front of; blue only if the other side added the same line at the same place and in the same order.
+  A side that put another number of lines in place of some: a new line stands under the old one it is
+  similar to (half of it the same at the start and end), the rest are added lines.
+- A changed line of a diff shows only what differs when it stands in place of an old one: one for one when
+  as many lines were added as removed, else by the same similarity.
+- A conflict left by `git merge` and one left by a rebase of `cfg sync` are shown with the same sides.
+  Bytes that are not UTF-8 are printed as `�`. A tab or a line break in a file name: `\t`, `\n`.
 - The kernel console has no bright backgrounds, and its dark yellow is brown by default: remote's marked
   spaces look orange there until the console palette is changed (`console.colors`).
 - More than 8 lines of one kind in a row: the first 4, `...`, the last 4. `...` stands outside the columns.

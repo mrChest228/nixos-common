@@ -113,12 +113,12 @@
                     $i += 1
                     continue
                 }
+                # "--": what follows is words, even with a minus first; they go where the words went before it
+                if $arg == "--" { $literal = true; $i += 1; continue }
                 # any flag ends the list of the one before it
                 $list = (do $names $lists $arg | default "words")
                 if $list != "words" {
                     $found = ($found | upsert $list ($found | get -o $list | default []))
-                } else if $arg == "--" {
-                    $literal = true
                 } else if $arg =~ '^-\d+$' {
                     $found = ($found | upsert back ($arg | str substring 1.. | into int))
                 } else if (do $names $valued $arg) != null {

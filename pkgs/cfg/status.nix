@@ -73,7 +73,7 @@
                     if $diff == "no" { continue }
                     let full = ([ $repo $file.name ] | path join)
                     if $file.letter == "U" and ($full | path type) == "file" {
-                        printConflictRows (conflictBlocks (open --raw $full)).rows $REPORT_INDENT.item --full=($diff == "full")
+                        printConflictRows (conflictBlocks --merged=(([ (gitDirectory $repo) MERGE_HEAD ] | path join | path exists)) (readable (open --raw $full))).rows $REPORT_INDENT.item --full=($diff == "full")
                     } else {
                         printHunkRows ($rows | get -o $file.name | default []) $REPORT_INDENT.item
                     }
