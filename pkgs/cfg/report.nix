@@ -920,13 +920,13 @@
                 }
             }
         }
-        def printLocalDiff [repo: string, files: list<record>, commits: list<record>] {
+        # --diff: the lines of the commits too (cfg commit --diff shows what it commits and pushes)
+        def printLocalDiff [repo: string, files: list<record>, commits: list<record>, --diff: string] {
             if ($files | is-empty) and ($commits | is-empty) { return }
             printSectionHeading "local"
             printLocalFiles $files
             for commit in $commits {
-                # cfg commit --diff: the lines of what it commits and pushes
-                printHistoryCommit $repo "A" $commit --mtime --diff ($env.CFG_COMMIT_DIFF? | default null)
+                printHistoryCommit $repo "A" $commit --mtime --diff $diff
             }
         }
         # A commit message, a file name or a line of Git's own output, safe to print: a control or invisible
@@ -1054,7 +1054,7 @@
                 if $direction == "remote" {
                     printSectionHeading "remote"
                     printCatastrophe $repo $result.diff
-                    printLocalDiff $repo ($result.localFiles? | default []) ($result.pushed? | default [])
+                    printLocalDiff $repo ($result.localFiles? | default []) ($result.pushed? | default []) --diff $result.pushedDiff?
                 } else {
                     let remoteDiff = $result.remoteDiff? | default null
                     if $remoteDiff != null and not $remoteDiff.kept {
@@ -1099,7 +1099,7 @@
             } else if $remoteChanged {
                 printRemoteDiff $repo ($diff | default { events: [] })
             }
-            printLocalDiff $repo $localFiles $pushed
+            printLocalDiff $repo $localFiles $pushed --diff $result.pushedDiff?
             true
         }
         def printRepoResults [repo: string, results: list<record>, --quiet] {

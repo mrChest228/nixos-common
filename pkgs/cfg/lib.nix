@@ -249,7 +249,9 @@
             true
         }
         # --local: the sync before the commit was stopped, so nothing is pushed
-        def commitAndPush [repo: string, message: string, remoteDiff?: record, --specs: any, --no-add, --local] {
+        # --diff: show the lines of the commit made here (cfg commit --diff); "no" or nothing: only its files
+        def commitAndPush [repo: string, message: string, remoteDiff?: record, --specs: any, --no-add, --local, --diff: string] {
+            let lines = if $diff in [ null "no" ] { null } else { $diff }
             let changes = (commitRepo $repo $message $specs --no-add=$no_add)
             let branch = (repoBranch $repo)
             # the commit made here, kept here
@@ -257,7 +259,7 @@
                 if $changes.committed {
                     printRepoHeading $repo
                     printBranchHeading $branch
-                    printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ])
+                    printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ]) --diff $lines
                 }
                 if $reason == "held" { warnHeld $repo } else { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed; cfg sync goes on from here($REPORT_COLOR.reset)" }
                 true
@@ -272,7 +274,7 @@
                 return (do $kept "stopped")
             })
             if $pushed.state == "catastrophe" {
-                let result = ($pushed | merge { localFiles: $changes.files, remoteDiff: $remoteDiff, pushed: (if $changes.committed { historyCommits $repo [ $changes.hash ] } else { [] }) })
+                let result = ($pushed | merge { pushedDiff: $lines, localFiles: $changes.files, remoteDiff: $remoteDiff, pushed: (if $changes.committed { historyCommits $repo [ $changes.hash ] } else { [] }) })
                 printRepoHeading $repo
                 printBranchResult $repo $branch $result
                 if ($commits | is-not-empty) or $changes.committed { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed($REPORT_COLOR.reset)" }
@@ -281,7 +283,7 @@
             let pending = if $pushed.state == "pushed" or $pushed.state == "offline" { $commits } else { [] }
             let state = if ($remoteDiff != null) and not $remoteDiff.kept { "rewritten" } else { $pushed.state }
             let state = if $state == "offline" { "local-ahead" } else { $state }
-            let result = { state: $state, branch: $branch, diff: $remoteDiff, localFiles: $changes.files, pushed: $pending }
+            let result = { state: $state, branch: $branch, diff: $remoteDiff, localFiles: $changes.files, pushed: $pending, pushedDiff: $lines }
             if (branchHasReport $result) { printRepoHeading $repo }
             printBranchResult $repo $branch $result
         }

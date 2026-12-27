@@ -25,7 +25,8 @@
             if $given.paths? == [] { error make { msg: "-p needs paths: cfg commit [message] -p <paths...>" } }
             # the words without a flag are the message, joined with spaces
             let message = ($given.words | str join " " | if ($in | is-empty) { null } else { $in })
-            let picked = (pathSpecs ($given.paths? | default []) $named)
+            # a path that is not absolute is looked for in every repository the command names
+            let picked = (pathSpecs ($given.paths? | default []) (if $all { configRepos } else { $named }))
             # absolute: the command runs once more under the locks
             let paths = ($picked | items { |repo, specs| $specs | each { |spec| $repo | path join ($spec | str replace ":(glob)" "") } } | flatten)
             let doCommon = not $single or $common in $targets
@@ -40,14 +41,15 @@
                     (if $all { [ "--all" ] } else { [] })
                     (if $single { [ "--single" ] } else { [] })
                     (if $no_add { [ "--no-add" ] } else { [] })
+                    (if ($paths | is-empty) { [] } else { [ "--paths" ...$paths ] })
                     [ "--diff" $diff ]
+                    # last and after "--": a message may start with a minus
+                    (if $message == null { [] } else { [ "--" $message ] })
                 ] | flatten)
                 # the same command under the locks; the paths are absolute by now
-                withRepoLocks wait "cfg commit" $touched commit ...(if $message == null { [] } else { [ $message ] }) --no-lock ...$flags ...(if ($paths | is-empty) { [] } else { [ "--paths" ...$paths ] })
+                withRepoLocks wait "cfg commit" $touched commit --no-lock ...$flags
             }
             checkNoForeign
-            # read by printLocalDiff, which prints the commits made and pushed here
-            if $diff != "no" { $env.CFG_COMMIT_DIFF = $diff }
             let msg = (buildMessage $message)
             # with paths, a repository none of them is in commits nothing
             let found = (knownSpecs $picked)
@@ -57,7 +59,7 @@
             if $doCommon {
                 let sync = (syncBeforeLocalChange $common --pause --local)
                 if $sync.online { clearCatastropheMarker $common (repoBranch $common) }
-                let printed = (commitAndPush $common $msg $sync.diff? --specs (do $specs $common) --no-add=$no_add --local=($sync.blocked? | default false))
+                let printed = (commitAndPush $common $msg $sync.diff? --specs (do $specs $common) --no-add=$no_add --local=($sync.blocked? | default false) --diff $diff)
                 $anyPrinted = $anyPrinted or $printed
             }
 
@@ -71,11 +73,12 @@
                 let sync = (syncBeforeLocalChange $repo --pause --local)
                 if $sync.online { clearCatastropheMarker $repo (repoBranch $repo) }
                 # re-lock only when common's HEAD actually moved
-                let relock = not $single and (lockedRev $repo) != (gitOut $common rev-parse HEAD)  # common's current commit
+                let locked = (lockedRev $repo)  # null: the repository does not take common as an input
+                let relock = not $single and $locked != null and $locked != (gitOut $common rev-parse HEAD)
                 if $relock { updateCommonLock $repo }
                 let chosen = (do $specs $repo)
                 let chosen = if $chosen != null and $relock { $chosen | append "flake.lock" | uniq } else { $chosen }
-                let printed = (commitAndPush $repo (if $all and $repo not-in $targets { $"${vars.host}: Common flake has been updated" } else { $msg }) $sync.diff? --specs $chosen --no-add=$no_add --local=($sync.blocked? | default false))
+                let printed = (commitAndPush $repo (if $all and $repo not-in $targets { $"${vars.host}: Common flake has been updated" } else { $msg }) $sync.diff? --specs $chosen --no-add=$no_add --local=($sync.blocked? | default false) --diff $diff)
                 $anyPrinted = $anyPrinted or $printed
             }
             repairRepoPerms $touched

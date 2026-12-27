@@ -53,7 +53,7 @@
             if $given.back != null and ($paths | is-not-empty) { error make { msg: "a commit is shown whole: no paths with -N" } }
             let chosen = if $all { configRepos } else { $named | default [ (currentRepo --single) ] }
             if $given.back != null { return (statusCommit $chosen $given.back $given.branches? $diff) }
-            let picked = (knownSpecs (pathSpecs $paths $named))
+            let picked = (knownSpecs (pathSpecs $paths (if $all { configRepos } else { $named })))
             let repos = if ($paths | is-not-empty) { $picked | columns } else { $chosen }
             mut printed = false
             for repo in $repos {
