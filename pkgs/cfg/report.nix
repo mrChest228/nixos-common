@@ -192,8 +192,7 @@
         #                                      spaces and tabs stand there in a row: the characters show the change
         #      Spaces of a wholly new or removed line stay spaces, they are not what changed; its tabs are
         #      " -> " on the background.
-        #      The old line of a conflict (gray text): every space taken out is a gray dot, a tab is four empty
-        #      columns on the background, since a gray " -> " there would read as code.
+        #      The old line of a conflict is gray, and what was taken out of it is not: the same marks there.
         #   3. Spaces and tabs at the end of a line, if the line it replaced did not end with the same: dots and
         #      " -> " on the background of the line's colour; a single space is a space on that background.
         #   4. A character that must not reach the terminal or cannot be seen is printed as its code on
@@ -386,7 +385,18 @@
         # U+10FF80 + (byte - 0x80), which charCode prints as the byte: "\xe9". No font or text uses those.
         # The text is read with the encoding "x-user-defined", which reads every byte from 0x80 up as one
         # character, U+F780 + (byte - 0x80); whatever is good UTF-8 there is read again as UTF-8.
-        const UTF8_SEQUENCE = '[\u{f7c2}-\u{f7df}][\u{f780}-\u{f7bf}]|[\u{f7e0}-\u{f7ef}][\u{f780}-\u{f7bf}]{2}|[\u{f7f0}-\u{f7f4}][\u{f780}-\u{f7bf}]{3}'
+        # one character of UTF-8 as that encoding reads it, byte by byte (the table of RFC 3629: no longer
+        # forms of a shorter one, no halves of UTF-16 pairs, nothing above U+10FFFF)
+        const UTF8_SEQUENCE = ([
+            '[\u{f7c2}-\u{f7df}][\u{f780}-\u{f7bf}]'                          # C2-DF 80-BF
+            '\u{f7e0}[\u{f7a0}-\u{f7bf}][\u{f780}-\u{f7bf}]'                    # E0 A0-BF 80-BF
+            '[\u{f7e1}-\u{f7ec}][\u{f780}-\u{f7bf}]{2}'                       # E1-EC 80-BF 80-BF
+            '\u{f7ed}[\u{f780}-\u{f79f}][\u{f780}-\u{f7bf}]'                    # ED 80-9F 80-BF
+            '[\u{f7ee}-\u{f7ef}][\u{f780}-\u{f7bf}]{2}'                       # EE-EF 80-BF 80-BF
+            '\u{f7f0}[\u{f790}-\u{f7bf}][\u{f780}-\u{f7bf}]{2}'                 # F0 90-BF 80-BF 80-BF
+            '[\u{f7f1}-\u{f7f3}][\u{f780}-\u{f7bf}]{3}'                       # F1-F3 80-BF 80-BF 80-BF
+            '\u{f7f4}[\u{f780}-\u{f78f}][\u{f780}-\u{f7bf}]{2}'                 # F4 80-8F 80-BF 80-BF
+        ] | str join "|")
         def readable [output: any] {
             if ($output | describe) != "binary" { return $output }
             let text = ($output | decode utf-8)
@@ -646,15 +656,20 @@
         # for long lists, so the callers give it only what was changed in a line.
         def commonRun [a: list<string>, b: list<string>] {
             let text = ($b | str join)
-            for length in (([ ($a | length) ($b | length) ] | math min)..<0) {
-                for start in 0..(($a | length) - $length) {
-                    let run = ($a | skip $start | take $length | str join)
-                    if not ($text | str contains $run) { continue }
-                    let at = (0..(($b | length) - $length) | where { |at| ($b | skip $at | take $length | str join) == $run } | first)
-                    return { a: $start, b: $at, length: $length }
-                }
+            # the first run of `a` that long that `b` has too
+            let shared = { |length: int|
+                0..(($a | length) - $length) | each { |start| { start: $start, run: ($a | skip $start | take $length | str join) } } | where { |piece| $text | str contains $piece.run } | get -o 0
             }
-            null
+            # if they share a run, they share every shorter one: the longest is found by halving
+            mut least = 0
+            mut most = ([ ($a | length) ($b | length) ] | math min)
+            while $least < $most {
+                let middle = ($least + $most + 1) // 2
+                if (do $shared $middle) == null { $most = $middle - 1 } else { $least = $middle }
+            }
+            if $least == 0 { return null }
+            let found = (do $shared $least)
+            { a: $found.start, b: ($text | split row $found.run | first | split chars | length), length: $least }
         }
         const COMMON_RUN_LIMIT = 200
         # where a side's new line differs from the old one, for paintLine: in the side's colour. Blue is the
