@@ -1,7 +1,12 @@
 { vars, bin }:
 ''
         const REPORT_INDENT = { branch: "   ", section: "      ", item: "         ", detail: "            ", patch: "               " }
-        const REPORT_COLOR = { reset: (ansi --escape '0m'), repo: (ansi --escape '1;37m'), branch: (ansi --escape '34m'), section: (ansi --escape '3;36m'), red: (ansi --escape '31m'), redBold: (ansi --escape '1;31m'), green: (ansi --escape '92m'), greenBold: (ansi --escape '1;32m'), yellow: (ansi --escape '93m'), yellowBold: (ansi --escape '1;33m'), cyan: (ansi --escape '36m'), magenta: (ansi --escape '35m'), magentaBold: (ansi --escape '1;35m'), blue: (ansi --escape '34m'), blueBright: (ansi --escape '94m'), white: (ansi --escape '37m'), whiteBold: (ansi --escape '1;37m'), darkGray: (ansi --escape '90m'), darkYellow: (ansi --escape '33m'), darkGreen: (ansi --escape '32m') }
+        const REPORT_COLOR = {
+            reset: (ansi --escape '0m'), repo: (ansi --escape '1;37m'), branch: (ansi --escape '34m'), section: (ansi --escape '3;36m')
+            red: (ansi --escape '31m'), redBold: (ansi --escape '1;31m'), green: (ansi --escape '92m'), greenBold: (ansi --escape '1;32m'), yellow: (ansi --escape '93m'), yellowBold: (ansi --escape '1;33m')
+            cyan: (ansi --escape '36m'), magenta: (ansi --escape '35m'), magentaBold: (ansi --escape '1;35m'), blue: (ansi --escape '34m'), blueBright: (ansi --escape '94m'), white: (ansi --escape '37m'), whiteBold: (ansi --escape '1;37m')
+            darkGray: (ansi --escape '90m'), darkYellow: (ansi --escape '33m'), darkGreen: (ansi --escape '32m')
+        }
         # Colours: only the 16 of the terminal's own palette, so that a palette changes all of them and the
         # Linux console (TERM=linux: 16 colours of text, 8 of background, a font of 256 or 512 characters)
         # shows the same. Bright green and yellow are what is there now (added, a side of a conflict); the
@@ -278,6 +283,8 @@
                 let code = if $at in $posing { $char.item } else { charCode $char.item }
                 let edge = $char.index < $lead or $char.index >= $rest
                 let mark = if $role != "part" { null } else if $char.item == "\t" { $TAB_MARK } else if $char.item == " " { if (do $blank ($at - 1)) or (do $blank ($at + 1)) { spaceDot } else { " " } }
+                # first a character shown as its code; then a marked space or tab, on the background at an edge and
+                # gray inside; then a tab that is not marked; then the character itself
                 if $code != null { $"(markStyle special)($code)($REPORT_COLOR.reset)"
                 } else if $mark != null and $edge { $"(markStyle $color)($mark)($REPORT_COLOR.reset)"
                 } else if $mark == " " { " "

@@ -95,18 +95,19 @@
         const HOLD_REMINDER = 1hr
         def syncHeld [repo: string, --quiet] {
             let marker = (holdPath $repo)
-            let note = (open --raw $marker | str trim | split row " ")
-            let since = (try { $note | get 1 | into datetime } catch { ls -D $marker | get 0.modified })
+            # a marker written without the time: since the file was made
+            let note = (holdNote $repo)
+            let since = (try { $note.since | into datetime } catch { ls -D $marker | get 0.modified })
             if $quiet {
                 # one reminder, once the hold is an hour old and no file has changed for an hour: the holder is
                 # not at work and may have forgotten it. Never repeated.
                 let changed = (lastDirtyChange $repo (gitDirectory $repo))
                 if $changed != null and ((date now) - $changed) < $HOLD_REMINDER { return { ok: true, printed: false, skipped: true } }
                 let age = ((date now) - $since | format duration hr | str replace --regex '\.\d+' "")
-                notice $"($repo | path basename).hold" $"($repo): on hold for ($age) \(by ($note.0)\); cfg unhold resumes sync" $HOLD_REMINDER null --subject $"hold ($note | str join ' ')" --since=$since --urgency normal
+                notice $"($repo | path basename).hold" $"($repo): on hold for ($age) \(by ($note.by)\); cfg unhold resumes sync" $HOLD_REMINDER null --subject $"hold ($note.by) ($note.since)" --since=$since --urgency normal
                 { ok: true, printed: false, skipped: true }
             } else {
-                syncSkip $repo $"on hold by ($note.0) since ($since | format date '%Y-%m-%d %H:%M'); cfg unhold resumes sync"
+                syncSkip $repo $"on hold by ($note.by) since ($since | format date '%Y-%m-%d %H:%M'); cfg unhold resumes sync"
             }
         }
         # Uncommitted changes and the service. Someone is editing while files keep changing: the service leaves the
