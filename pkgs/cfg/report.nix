@@ -234,36 +234,39 @@
             { from: $head, to: (($a | length) - $tail) }
         }
         # characters `from`..<`to` of a line in one colour. changed: they are a part of a difference (rule 2)
-        # Spaces and tabs of a difference: at its edge (no changed character on one side of them) they stand on
-        # the background of the change, or nobody would see them; between changed characters they are gray
-        # and have none. joined: { left, right }, whether the difference goes on in another colour on that side,
-        # so that the end of the piece is not an edge. old: the old line of a conflict, where every space
-        # taken out is a gray dot and a tab is four empty columns on the background (a " -> " could be code).
-        def paintPiece [chars: list<string>, from: int, to: int, color: string, changed: bool, posing: list<int>, joined: record, old: bool] {
+        # Spaces and tabs are shown only in a difference, the same in every row. A tab is " -> ". A space next
+        # to another space or a tab is a dot; a single space stays a space: nobody miscounts it.
+        # At the edge of the difference (no changed character on one side of them) they stand on the background
+        # of the change, or nobody would see them; between changed characters they are gray and have none.
+        # Changed text is never gray, so a gray dot or " -> " is not read as code.
+        # joined: { left, right }, whether the difference goes on in another colour on that side, so that the
+        # end of the piece is not an edge.
+        def paintPiece [chars: list<string>, from: int, to: int, color: string, changed: bool, posing: list<int>, joined: record] {
             let piece = ($chars | skip $from | take ($to - $from))
             let text = ($piece | str join)
             if $text == "" { return "" }
             let simple = if $changed { $text =~ '^[\x21-\x7e]*$' } else { $text =~ '^[\x09\x20-\x7e]*$' }
             if $simple { return (if $color == "" { $text } else { $"($color)($text)($REPORT_COLOR.reset)" }) }
             # the spaces and tabs the piece starts and ends with are its edges
-            let lead = if $joined.left or $old { 0 } else { $text | parse --regex '^(?<blank>[ \t]*)' | get 0.blank | str length }
-            let rest = if $joined.right or $old { $piece | length } else { $text | str replace --regex '[ \t]+$' "" | split chars | length }
+            let lead = if $joined.left { 0 } else { $text | parse --regex '^(?<blank>[ \t]*)' | get 0.blank | str length }
+            let rest = if $joined.right { $piece | length } else { $text | str replace --regex '[ \t]+$' "" | split chars | length }
+            let blank = { |i: int| $i >= 0 and ($chars | get -o $i) in [ " " "\t" ] }
             $piece | enumerate | each { |char|
-                let code = if ($from + $char.index) in $posing { $char.item } else { charCode $char.item }
+                let at = $from + $char.index
+                let code = if $at in $posing { $char.item } else { charCode $char.item }
                 let edge = $char.index < $lead or $char.index >= $rest
+                let mark = if not $changed { null } else if $char.item == "\t" { $TAB_MARK } else if $char.item == " " { if (do $blank ($at - 1)) or (do $blank ($at + 1)) { spaceDot } else { " " } }
                 if $code != null { $"(markStyle special)($code)($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == "\t" and $old { $"(markStyle $color)    ($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == "\t" and $edge { $"(markStyle $color)($TAB_MARK)($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == "\t" { $"($TEXT_MARK.gray)($TAB_MARK)($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == " " and $edge { $"(markStyle $color)(spaceDot)($REPORT_COLOR.reset)"
-                } else if $changed and $char.item == " " { $"($TEXT_MARK.gray)(spaceDot)($REPORT_COLOR.reset)"
+                } else if $mark != null and $edge { $"(markStyle $color)($mark)($REPORT_COLOR.reset)"
+                } else if $mark == " " { " "
+                } else if $mark != null { $"($TEXT_MARK.gray)($mark)($REPORT_COLOR.reset)"
                 } else if $color == "" { $char.item } else { $"($color)($char.item)($REPORT_COLOR.reset)" }
             } | str join
         }
         # A line of a file ready to print. spans: [ { from, to, color } ], the differences, in order and not
         # overlapping; the rest is printed in --base (default: the terminal's own colour).
         # --dots: rule 2, for a line compared with the one it replaced. --trail: rule 3, the colour of the line's change.
-        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail: string, --old] {
+        def paintLine [text: string, spans: list<record>, --base: string = "", --dots, --trail: string] {
             let chars = ($text | split chars)
             let length = ($chars | length)
             let kept = if $trail != null { $text | str replace --regex '[ \t]+$' "" | split chars | length } else { $length }
@@ -271,17 +274,17 @@
             mut out = ""
             mut at = 0
             # a line changed from its first character to its last is a new line: rule 2 is for a part of a line
-            let dots = $dots and ($old or ($text | str contains "\t") or ($spans | is-empty) or ($spans | each { |span| $span.to - $span.from } | math sum) < $kept)
+            let dots = $dots and (($text | str contains "\t") or ($spans | is-empty) or ($spans | each { |span| $span.to - $span.from } | math sum) < $kept)
             let alone = { left: false, right: false }
             for span in $spans {
                 let from = ([ $span.from $kept ] | math min)
                 let to = ([ $span.to $kept ] | math min)
-                $out += (paintPiece $chars $at $from $base false $posing $alone false)
-                $out += (paintPiece $chars $from $to $span.color $dots $posing { left: ($from in $spans.to), right: ($to in $spans.from) } $old)
+                $out += (paintPiece $chars $at $from $base false $posing $alone)
+                $out += (paintPiece $chars $from $to $span.color $dots $posing { left: ($from in $spans.to), right: ($to in $spans.from) })
                 $at = $to
             }
-            $out += (paintPiece $chars $at $kept $base false $posing $alone false)
-            let tail = ($chars | skip $kept | each { |char| if $char != "\t" { spaceDot } else if $old { "    " } else { $TAB_MARK } } | str join)
+            $out += (paintPiece $chars $at $kept $base false $posing $alone)
+            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { spaceDot } } | str join)
             if $tail == "" { $out } else { $"($out)(markStyle $trail)($tail)($REPORT_COLOR.reset)" }
         }
         # row index -> the text of the row it replaces or is replaced by, among removed lines directly followed by added ones
@@ -599,7 +602,7 @@
                     $side | merge { touched: $touched, line: $line, taken: $taken, untailed: $untailed }
                 })
                 let tail = if $here.0.untailed and $here.1.untailed { $REPORT_COLOR.red } else if $here.0.untailed { $REPORT_COLOR.darkYellow } else if $here.1.untailed { $REPORT_COLOR.darkGreen } else { null }
-                mut rows: list<any> = [ { remote: null, local: null, text: (paintLine $old (removedSpans ($chars | length) $here.0.taken $here.1.taken) --base $REPORT_COLOR.darkGray --dots --old --trail $tail) } ]
+                mut rows: list<any> = [ { remote: null, local: null, text: (paintLine $old (removedSpans ($chars | length) $here.0.taken $here.1.taken) --base $REPORT_COLOR.darkGray --dots --trail $tail) } ]
                 for side in ($here | enumerate) {
                     let name = $side.item.name
                     if not $side.item.touched {

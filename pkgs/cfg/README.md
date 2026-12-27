@@ -77,7 +77,7 @@ Syncs, commits, signs, pushes. No message: `HOST: Commit 2026-12-22 21:43:05 +03
 | `--all`, `-a` | `common` and every host's repository |
 | `--host`, `--diff` | see above |
 
-- The message is the first word, in quotes if it has spaces; it is never read as a path. Paths go after
+- The message is every word outside `-p`, joined with spaces (quotes are not needed); it is never read as a path. Paths go after
   `-p`. `-p` without a message: the automatic name.
 - `cfg commit -p /etc/nixos/VICTUS` commits everything changed in that repository. Every host: `--all`.
 - Nothing to commit and the last commit has no known signature: cfg shows that commit and, in a terminal, asks
@@ -153,11 +153,11 @@ Repairs owners and modes of the config repositories.
 - A changed line is coloured only where it differs from the line it replaced; a new or removed line, whole.
 - Bright green and bright yellow: what is there now (added here, a side of a conflict). Red and the dark
   colours: what is gone. A marked piece has the colour of the line's sign or number column, never another.
-- Spaces and tabs inside a difference, with changed characters on both sides of them (any number of them in
-  a row), are gray `·` and gray ` -> ` without a background. At the edge of a difference (nothing changed
-  next to them on one side) and at the end of a line they stand on the background of the change: green when
-  added, red when removed. A tab is ` -> `, four columns. A wholly new or removed line keeps its spaces; its
-  tabs are still marked.
+- Spaces and tabs are shown only inside a difference, the same in every row. A tab is ` -> `, four columns.
+  A space next to another space or a tab is `·`; a single space stays a space. Between changed characters
+  they are gray without a background; at the edge of a difference and at the end of a line they stand on
+  the background of the change. Changed text is never gray, so a gray `·` or ` -> ` is not code.
+  A wholly new or removed line keeps its spaces.
 - Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`, `\u{2066}`) and do nothing to
   the terminal; a letter of another alphabet posing as Latin inside a Latin word gets the same background.
 - The kernel console (`TERM=linux`): the same 16 colours, backgrounds from the 8 dark ones with black text,
@@ -166,8 +166,7 @@ Repairs owners and modes of the config repositories.
   no such line; the space between the columns is never coloured. A line nobody touched: one uncoloured row
   with both numbers. A line somebody touched: up to three rows, the old line first:
   - no number: the old line, gray. What was taken out of it is dark yellow (by remote), dark green (by
-    local), red (by both); a line a side deleted is taken out whole. Spaces taken out are gray `·`, a tab
-    four empty columns on the background (no ` -> `: gray, it would read as code);
+    local), red (by both); a line a side deleted is taken out whole;
   - remote's number: remote's line now. Uncoloured: remote left the old line as it was. Yellow where it
     differs from the old line. No row: remote deleted the line;
   - the local number: the same for local, in green.
