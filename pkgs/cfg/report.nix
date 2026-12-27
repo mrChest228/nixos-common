@@ -350,6 +350,10 @@
         def lineChars [text: string] {
             $text | str replace --regex '[ \t]+$' "" | split chars
         }
+        # those spaces and tabs
+        def lineTail [text: string] {
+            $text | parse --regex '(?<blank>[ \t]*)$' | get 0.blank
+        }
         # Rows of patchRows: the line's number, then +, - or a space right before the text, so that the
         # indentation is seen as it is. `indent`: where the rows start; "..." between two places starts there
         # too and takes no part in the width of the numbers.
@@ -372,8 +376,7 @@
                 } else {
                     # spaces at the end that the line had before as well are not a change
                     let before = ($other | str substring 1..)
-                    let tail = { |line: string| $line | parse --regex '(?<blank>[ \t]*)$' | get 0.blank }
-                    paintLine $body [ (diffRange (lineChars $body) (lineChars $before) | insert color $color) ] --dots --trail (if (do $tail $body) == (do $tail $before) { null } else { $color })
+                    paintLine $body [ (diffRange (lineChars $body) (lineChars $before) | insert color $color) ] --dots --trail (if (lineTail $body) == (lineTail $before) { null } else { $color })
                 }
                 print $"($number)($color)($sign)($REPORT_COLOR.reset)($shown)"
             }
@@ -402,20 +405,25 @@
             let folder = (mktemp --directory)
             $all | each { |row| if $row.kind == "plain" { [ $row.text ] } else { $row | get $side } } | flatten | str join "\n" | save ($folder | path join merged)
             textLines $real | str join "\n" | save ($folder | path join real)
-            # @@ -<line>,<lines gone> +<line>,<lines come> @@; ",1" is left out
-            let count = { |text: any| if ($text | is-empty) { 1 } else { $text | into int } }
-            let hunks = (gitSafe $repo diff --no-index --no-color -U0 ($folder | path join real) ($folder | path join merged) | complete | get stdout
-                | parse --regex '(?m)^@@ -\d+(?:,(?<gone>\d+))? \+(?<at>\d+)(?:,(?<come>\d+))? @@'
-                | each { |hunk| { at: ($hunk.at | into int), gone: (do $count $hunk.gone), come: (do $count $hunk.come) } })
+            let diff = (gitSafe $repo diff --no-index --no-color -U0 ($folder | path join real) ($folder | path join merged) | complete | get stdout)
             rm --recursive $folder
+            # "@@ -<line>,<lines> +<line>,<lines> @@": so many lines of the real file stand as so many of the
+            # merged text, from that line on; ",1" is left out. No lines of the merged text: the line named is
+            # the one before the place they would stand at.
+            #   come: the lines of the merged text, gone: those of the real file, last: the last merged line of the difference
+            let count = { |text: any| if ($text | is-empty) { 1 } else { $text | into int } }
+            let hunks = ($diff | parse --regex '(?m)^@@ -\d+(?:,(?<gone>\d+))? \+(?<at>\d+)(?:,(?<come>\d+))? @@' | each { |hunk|
+                let come = (do $count $hunk.come)
+                { first: ($hunk.at | into int), last: (($hunk.at | into int) + ([ ($come - 1) 0 ] | math max)), gone: (do $count $hunk.gone), come: $come }
+            })
             mut numbers = []
-            mut place = 1
+            mut place = 1  # the line of the merged text the row starts at
             for row in $all {
                 let at = $place
-                let strange = $row.kind == "plain" and ($hunks | any { |hunk| $at >= $hunk.at and $at < $hunk.at + $hunk.come })
-                # a difference with no lines of the merged text stands after the line it names
-                let moved = ($hunks | where { |hunk| $hunk.at + ([ $hunk.come 1 ] | math max) - 1 < $at } | each { |hunk| $hunk.come - $hunk.gone } | append 0 | math sum)
-                $numbers = $numbers ++ [ (if $strange { null } else { $at - $moved }) ]
+                let foreign = $row.kind == "plain" and ($hunks | any { |hunk| $hunk.come > 0 and $at >= $hunk.first and $at <= $hunk.last })
+                # every difference above the line moved it by the lines it added or took out
+                let moved = ($hunks | where last < $at | each { |hunk| $hunk.come - $hunk.gone } | append 0 | math sum)
+                $numbers = $numbers ++ [ (if $foreign { null } else { $at - $moved }) ]
                 $place += (if $row.kind == "plain" { 1 } else { $row | get $side | length })
             }
             $numbers
@@ -473,8 +481,8 @@
             let starts = { open: $"(do $mark '<') ", before: (do $mark "|"), middle: (do $mark "="), close: $"(do $mark '>') " }
             let order = if $merged { [ local remote ] } else { [ remote local ] }
             mut all = []
-            mut remotePath = ""
-            mut localPath = ""
+            # the name each side has for the file, from the markers of the last block: the same in all of them
+            mut paths = { remote: "", local: "" }
             mut side = ""
             mut numbers = { remote: 1, local: 1 }
             mut block = {}
@@ -484,7 +492,7 @@
                 if ($marker | str starts-with $starts.open) {
                     $block = { kind: "block", numbers: $numbers, before: [], remote: [], local: [] }
                     $side = $order.0
-                    $remotePath = ($marker | parse --regex '^<+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
+                    $paths = ($paths | upsert $order.0 ($marker | parse --regex '^<+ [^:]+:(?<path>.+)$' | get -o 0.path | default ""))
                 } else if $side != "" and ($marker | str starts-with $starts.before) {
                     $side = "before"
                 } else if $side != "" and $marker == $starts.middle {
@@ -492,7 +500,7 @@
                 } else if $side != "" and ($marker | str starts-with $starts.close) {
                     $all = ($all | append $block)
                     $side = ""
-                    $localPath = ($marker | parse --regex '^>+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
+                    $paths = ($paths | upsert $order.1 ($marker | parse --regex '^>+ [^:]+:(?<path>.+)$' | get -o 0.path | default ""))
                 } else if $side == "" {
                     $all = ($all | append { kind: "plain", numbers: $numbers, text: $line })
                     $numbers = { remote: ($numbers.remote + 1), local: ($numbers.local + 1) }
@@ -516,7 +524,7 @@
                     $skipped = false
                 } else { $skipped = true }
             }
-            { rows: $rows, remotePath: $remotePath, localPath: $localPath }
+            { rows: $rows, remotePath: $paths.remote, localPath: $paths.local }
         }
         # What stops `local` from being replayed on `remote`, from a merge made in memory (nothing in the
         # repository changes); null when they merge cleanly. --base: the commit both are compared with, when it
@@ -722,8 +730,8 @@
                     let touched = $side.name in $touching.name
                     let line = if $touched { $side.at | get ($i - $side.from) | get line } else { null }
                     let taken = if not $touched { { from: 0, to: 0 } } else if $line == null { { from: 0, to: ($chars | length) } } else { diffRange $chars (lineChars $line) }
-                    # the spaces and tabs at the end of the old line are gone as well
-                    let untailed = $touched and ($line == null or ($line | str substring ($line | str replace --regex '[ \t]+$' "" | str length)..) != ($old | str substring ($chars | str join | str length)..))
+                    # the side changed the spaces and tabs at the end of the old line, or took them out with the line
+                    let untailed = $touched and ($line == null or (lineTail $line) != (lineTail $old))
                     $side | merge { touched: $touched, line: $line, taken: $taken, untailed: $untailed }
                 })
                 let tail = if $here.0.untailed and $here.1.untailed { $REPORT_COLOR.red } else if $here.0.untailed { $REPORT_COLOR.darkYellow } else if $here.1.untailed { $REPORT_COLOR.darkGreen } else { null }
@@ -735,7 +743,7 @@
                         $next = (do $used $next [ $name ])
                     } else if $side.item.line != null {
                         let other = ($here | get (1 - $side.index) | get line)
-                        $rows = ($rows | append (do $take $next [ $name ] (paintLine $side.item.line (sideSpans $side.item.line $chars $other $side.item.color) --dots --trail $side.item.color)))
+                        $rows = ($rows | append (do $take $next [ $name ] (paintLine $side.item.line (sideSpans $side.item.line $chars $other $side.item.color) --dots --trail (if $side.item.untailed { $side.item.color } else { null }))))
                         $next = (do $used $next [ $name ])
                     }
                 }
