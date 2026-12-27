@@ -15,7 +15,7 @@ Every commit is signed with the host key and pushed, unless the repository is on
 
 ## Paths
 
-A relative path starts in the current directory, or in every repository of `--hosts` when it is given.
+A relative path starts in the current directory, or in every repository of `--hosts` or `--all` when one is given.
 A message and paths without a flag go before `--hosts`: `cfg commit fix fonts --hosts com VICTUS`.
 
 | Written | Means |
@@ -80,7 +80,8 @@ Syncs, commits, signs, pushes. No message: `HOST: Commit 2026-12-22 21:43:05 +03
 
 - The message is every word outside `-p`, joined with spaces (quotes are not needed); it is never read as a path. Paths go after
   `-p`. `-p` without a message: the automatic name.
-- `cfg commit -p /etc/nixos/VICTUS` commits everything changed in that repository. Every host: `--all`.
+- `cfg commit -p /etc/nixos/VICTUS` commits everything changed in that repository, when run inside it or with
+  `--hosts VICTUS`; a path in a repository the command does not commit is an error. Every host: `--all`.
 - Nothing to commit and the last commit has no known signature: cfg shows that commit and, in a terminal, asks
   whether to sign the history under it (an empty commit `HOST: accepted <hash>`). A signed last commit: nothing happens.
 
@@ -142,7 +143,7 @@ cfg unhold com
 
 ### `cfg perms`
 
-Repairs owners and modes of the config repositories.
+Repairs owners and modes of the config repositories; `--hosts`: only of those.
 
 ## Signatures
 
@@ -173,9 +174,9 @@ Repairs owners and modes of the config repositories.
   - remote's number: remote's line now. Uncoloured: remote left the old line as it was. Yellow where it
     differs from the old line. No row: remote deleted the line;
   - the local number: the same for local, in green.
-  Blue in a side's row is what the other side put in as well, at the same place: the same characters as far
-  from the start or from the end of what the two put in (three in a row at least, one at the very start or
-  end). The two rows are printed even when their text is the same.
+  Blue in a side's row is what the other side put in as well: the longest run of characters that is in what
+  both put into the line, wherever it stands there (three in a row at least; shorter only if it is all one
+  side put in). The two rows are printed even when their text is the same.
   Added lines with no old line to stand under: whole in the side's colour, before the old line they were put
   in front of; blue only if the other side added the same line at the same place and in the same order.
   A side that put another number of lines in place of some: a new line stands under the old one it is
