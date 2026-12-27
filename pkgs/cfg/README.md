@@ -115,15 +115,16 @@ Fetch, rebase, push. The only command that may take a rewritten history or commi
 
 | Flag | |
 |---|---|
-| `--branch X`, `-b X` | that branch wherever it exists, without checking it out |
+| `--branch X`, `-b X` | that branch wherever it exists, without checking it out; several: `-b main server` |
 | `--all`, `-a` | every local branch |
 | `--quiet`, `-q` | what the timer runs: all branches, no questions |
-| `--host` | see above |
+| `--host` | see above; several: `-h com VICTUS` |
 
 ```
 cfg sync
 cfg sync -h cur
 cfg sync -b server
+cfg sync --host com VICTUS --branch main server # only these repositories and branches
 ```
 
 ### `cfg hold [target]`, `cfg unhold [target]`, `cfg hold-list`

@@ -1,14 +1,25 @@
 { vars, bin }:
 ''
-        # Usage: cfg sync [--host (-h) <host|cur|com>] [--all (-a)] [--branch (-b) <branch>] [--quiet (-q)]
-        # fetch + rebase, then push, per branch. Default: the current branch of every repo (or of --host);
-        # --all: every local branch; --branch: that branch where it exists locally, without checkout.
+        const SYNC_USAGE = "Usage: cfg sync [--host (-h) <host|cur|com|path>...] [--all (-a) | --branch (-b) <branch>...] [--quiet (-q)]"
+        # fetch + rebase, then push, per branch. Default: the current branch of every repo (or of those of
+        # --host); --all: every local branch; --branch: those branches where they exist locally, without
+        # checkout. --host and --branch take every word up to the next flag: --host com VICTUS --branch main server.
         # The only command that may take a rewritten history, and only after confirmRewrite/confirmLocalRewrite
         # showed the damage in a terminal and got a "yes". --quiet is what cfg-sync.service runs: all branches,
         # markers instead of repeated catastrophe reports, no questions.
-        def "main sync" [--host(-h): string, --all(-a), --branch(-b): string, --quiet(-q), --no-lock, --batch] {
+        # --wrapped: --host and --branch take several words, which a Nushell flag cannot, so the words are read by readArguments
+        def --wrapped "main sync" [...args: string] {
+            let given = (readArguments $args {} { all: [ "--all" "-a" ], quiet: [ "--quiet" "-q" ], no_lock: [ "--no-lock" ], batch: [ "--batch" ], help: [ "--help" ] } { host: [ "--host" "-h" ], branch: [ "--branch" "-b" ] })
+            if ($given.help? | default false) { print $SYNC_USAGE; return }
+            if ($given.words | is-not-empty) { error make { msg: $"($given.words | first): cfg sync takes no words without a flag\n($SYNC_USAGE)" } }
+            let all = ($given.all? | default false)
+            let quiet = ($given.quiet? | default false)
+            let no_lock = ($given.no_lock? | default false)
+            let batch = ($given.batch? | default false)
+            let branch = ($given.branch? | default [] | uniq)
+            if $given.host? == [] or $given.branch? == [] { error make { msg: $"--host and --branch need a name\n($SYNC_USAGE)" } }
             if $all and ($branch | is-not-empty) { error make { msg: "--all and --branch can't be used together" } }
-            let repos = if ($host | is-not-empty) { [ (hostRepo $host) ] } else { configRepos }
+            let repos = if $given.host? == null { configRepos } else { $given.host | each { |name| hostRepo $name } | uniq }
             # the service first asks, without a lock, which repositories have anything to do; only those are locked
             let repos = if $quiet and not $no_lock { $repos | par-each --keep-order { |repo| if (repoIdle $repo) { null } else { $repo } } | compact } else { $repos }
             if ($repos | is-empty) { return }
@@ -17,7 +28,7 @@
                 let flags = ([
                     (if $quiet { [ "--quiet" ] } else { [] })
                     (if $all { [ "--all" ] } else { [] })
-                    (if ($branch | is-empty) { [] } else { [ "--branch" $branch ] })
+                    (if ($branch | is-empty) { [] } else { [ "--branch" ...$branch ] })
                 ] | flatten)
                 withRepoLocks $mode "cfg sync" $repos ...$flags
             }
@@ -30,7 +41,7 @@
                         syncHeld $repo --quiet=$quiet
                     } else {
                         withRepoGitDirectory $repo { |gitDir|
-                            syncOneRepo $repo $gitDir ($branch | default "") --all=$all --quiet=$quiet
+                            syncOneRepo $repo $gitDir $branch --all=$all --quiet=$quiet
                         }
                     }
                 } catch { |e|
@@ -136,7 +147,7 @@
             notice $"($key)-sync" $"($repo): uncommitted changes untouched for 10 min, syncing around them \(autostash\)" 0sec 1wk --urgency low
             false
         }
-        def syncOneRepo [repo: string, gitDir: string, selected: string, --all, --quiet] {
+        def syncOneRepo [repo: string, gitDir: string, selected: list<string>, --all, --quiet] {
             # a Git at work right now (index.lock): the service skips, a manual sync waits for it in gitSafe
             let operation = (repoOperation $repo $gitDir --index=$quiet)
             if $operation != null { return (syncSkip $repo $operation --quiet=$quiet) }
@@ -147,7 +158,7 @@
             if (foreignHmDirs [ $repo ] | is-not-empty) { return (syncSkip $repo "foreign hm directory; fix ownership before syncing" --quiet=$quiet) }
             let current = (repoBranch $repo)
             let branches = if ($selected | is-not-empty) {
-                if $selected == $current or $selected in (repoBranches $repo) { [ $selected ] } else { [] }
+                $selected | where { |branch| $branch == $current or $branch in (repoBranches $repo) }
             } else if $all or $quiet { repoBranches $repo } else { [ $current ] }
             let batch = (runRepoBranches $repo $branches { |repo, branch|
                 if $branch == $current {

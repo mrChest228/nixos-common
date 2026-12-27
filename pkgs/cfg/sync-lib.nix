@@ -3,17 +3,17 @@
         # the last commit downloaded for each branch, taken into the branch or not
         const FETCHED_REFS = "refs/cfg/fetched/"
         # Remote has no such branch, but this repository remembers it there (origin/<branch>): it was deleted on
-        # remote. Nothing is lost: the branch is here. It is pushed back only when a human says so in a
-        # terminal; then origin/<branch> is forgotten and the branch is pushed as a new one. Otherwise an
-        # error: the sync of this branch stops, the service writes it to the journal.
+        # remote. Nothing is lost: the branch is here, and so is origin/<branch>, the copy of what remote had.
+        # -> the commit of that copy while the local branch has not taken it: the caller takes it like any
+        #    commit from remote, and comes here again when it pushes;
+        #    null once the branch may be pushed as a new one: a human said so in a terminal, and origin/<branch>
+        #    is forgotten. Without a human an error: the push of this branch stops, the service writes it to
+        #    the journal. A branch that never was on remote: null at once.
         def branchDeletedOnRemote [repo: string, branch: string] {
             let known = $"refs/remotes/origin/($branch)"
-            if (gitSafe $repo rev-parse -q --verify $known | complete | get exit_code) != 0 { return }  # never was on remote
+            if (gitSafe $repo rev-parse -q --verify $known | complete | get exit_code) != 0 { return null }
+            if (gitSafe $repo merge-base --is-ancestor $known $"refs/heads/($branch)" | complete | get exit_code) != 0 { return (gitOut $repo rev-parse $known) }
             let stop = $"($repo)/($branch): the branch was deleted on remote; it is kept here"
-            # commits remote had and the local branch has not would hang on origin/<branch> alone
-            if (gitSafe $repo merge-base --is-ancestor $known $"refs/heads/($branch)" | complete | get exit_code) != 0 {
-                error make { msg: $"($stop), and remote had commits that are not in it: git -C ($repo) log ($branch)..origin/($branch)" }
-            }
             if not (is-terminal --stdin) { error make { msg: $"($stop); cfg sync in a terminal asks to push it back" } }
             printRepoHeading $repo
             printBranchHeading $branch
@@ -21,6 +21,7 @@
             # "no" decides nothing: the branch stays here and the question comes back with the next cfg sync
             if not (askYes "Push the branch back?" --no) { error make { msg: $"($stop), not pushed back. To delete it here too: git -C ($repo) branch -D ($branch)" } }
             gitSafe $repo update-ref -d $known
+            null
         }
         def fetchCandidate [repo: string, branch: string] {
             let result = (gitSafe $repo fetch --refmap= origin $"+refs/heads/($branch):refs/remotes/origin/candidate" | complete)
@@ -32,8 +33,8 @@
             } else if (isNetworkError $result.stderr) {
                 { online: false, state: "offline", stderr: $result.stderr }
             } else if ($result.stderr | str contains "couldn't find remote ref") {
-                branchDeletedOnRemote $repo $branch
-                { online: true, state: "missing" }
+                let kept = (branchDeletedOnRemote $repo $branch)
+                if $kept == null { { online: true, state: "missing" } } else { { online: true, state: "fetched", candidate: $kept } }
             } else {
                 error make { msg: $"($repo): fetch failed\n($result.stderr)" }
             }
