@@ -263,7 +263,8 @@
             if $pushed.state == "offline" { return (if $report { $pushed | upsert branch $branch } else { false }) }
             if $pushed.state == "rejected" {
                 if $no_retry { pushRejected $repo $branch $remote $local $pushed.stderr }
-                # remote moved between our fetch and push: sync again and retry once
+                # remote moved between our fetch and push: sync again and retry once. Commits accepted here
+                # need no "accepted" commit (syncCurrentBranch): what is pushed on top of them is signed by this host
                 let fetched = (repoSync $repo)
                 let sync = if $fetched.state? == "catastrophe" and $on_rewrite != null and (confirmRewrite $repo $branch $fetched.accepted $fetched.candidate) {
                     applyRepoSync $repo $fetched.gitDir $branch $fetched.accepted $fetched.candidate $fetched.diff --rewritten
@@ -314,6 +315,9 @@
             if $local == $base {
                 let diff = (historyDiff $repo $base $candidate --incoming)
                 mut rewriteAccepted = false
+                # Commits without a known signature accepted here stay the last ones of the branch: unlike
+                # syncCurrentBranch, no "accepted" commit is put on top (the branch is not checked out), so
+                # every other host asks its own human once. See TODO, signatures and branches.
                 if not $diff.kept {
                     if $on_rewrite == null or not (do $on_rewrite $base $candidate) { return (catastropheResult "remote" $branch $diff $base $candidate) }
                     $rewriteAccepted = true
@@ -343,6 +347,8 @@
             let remoteDiff = (historyDiff $repo $base $candidate --incoming)
             let localDiff = (historyDiff $repo $base $local)
             if not $remoteDiff.kept { if $on_rewrite == null or not (do $on_rewrite $base $candidate) { return (catastropheResult "remote" $branch $remoteDiff $base $candidate) } }
+            # both moved and the local branch dropped what remote has: nothing to ask (on_local_rewrite), a push
+            # would also drop what remote got meanwhile
             if not $localDiff.kept { return (catastropheResult "local" $branch $localDiff $base $local) }
             let rename = (renameReplayBase $repo $base $candidate $localDiff)
             let onto = $rename.onto? | default $candidate
@@ -379,5 +385,4 @@
             }
             { online: true, state: "updated", branch: $branch, diff: $remoteDiff, accepted: $base, candidate: $candidate }
         }
-        # revision of the common input recorded in the repo's flake.lock (null if absent)
 ''

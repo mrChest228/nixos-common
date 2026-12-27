@@ -81,7 +81,7 @@
                 if (repoHeld $repo) { return false }
                 let name = ($repo | path basename)
                 if ($NOTICE_DIR | path exists) and (ls $NOTICE_DIR | get name | path basename | any { |file| $file == $name or ($file | str starts-with $"($name).") or ($file | str starts-with $"($name)_") }) { return false }
-                let gitDir = (^${bin.git} -C $repo rev-parse --absolute-git-dir | str trim)
+                let gitDir = (gitDirectory $repo)
                 if (repoOperation $repo $gitDir --index) != null { return false }
                 if (gitSafe $repo --no-optional-locks status --porcelain=v1 | complete | get stdout | str trim) != "" { return false }
                 if (repoHasPendingRefs $repo) { return false }
