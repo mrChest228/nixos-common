@@ -162,7 +162,7 @@
         def dirtyOverlap [repo: string, candidate: string] {
             let dirty = (gitSafe $repo --no-optional-locks status --porcelain=v1 --no-renames -z | complete | get stdout | split row (char nul) | where { |entry| $entry != "" } | each { |entry| $entry | str substring 3.. })
             if ($dirty | is-empty) { return [] }
-            let arriving = (gitSafe $repo -c core.quotePath=false diff --name-only --no-renames -z $"HEAD...($candidate)" | complete | get stdout | split row (char nul))
+            let arriving = (gitSafe $repo diff --name-only --no-renames -z $"HEAD...($candidate)" | complete | get stdout | split row (char nul))
             $dirty | where { |path| $path in $arriving }
         }
         # --resolve (a manual cfg sync): a conflict is left in the worktree to be resolved by hand. Without it
@@ -191,7 +191,7 @@
             }
             if $rebase.exit_code != 0 {
                 let stopped = (gitOut $repo rev-parse -q --verify REBASE_HEAD)
-                let unmerged = (gitOut $repo -c core.quotePath=false diff --name-only --diff-filter=U)
+                let unmerged = (gitOut $repo diff --name-only --diff-filter=U)
                 let reached = (gitOut $repo rev-parse HEAD)  # what the stopped commit was being put on
                 let patch = (gitSafe $repo --no-pager diff --no-color --no-ext-diff --no-textconv --cc --diff-filter=U -- | complete | diagnosticOutput $in)
                 let conflict = if $stopped == "" { null } else { mergeConflict $repo $reached $stopped --base $"($stopped)^" }

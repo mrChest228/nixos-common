@@ -56,12 +56,13 @@
             let name = ($printed | str replace --regex '\t$' "")
             if ($name | str starts-with '"') { try { $name | from json } catch { $name } } else { $name }
         }
+        # --note: what follows the name, with its own spaces before it
         def printFileLine [indent: string, letter: string, path: string, date: string, --dark, --note: string] {
             let mark = (changeMark $letter)
             let color = if $dark { $REPORT_COLOR.darkGray } else { $mark.color }
             let dateText = if ($date | is-empty) { "" } else { $"  ($REPORT_COLOR.darkGray)($date)($REPORT_COLOR.reset)" }
-            let noteText = if ($note | is-empty) { "" } else { $"  ($REPORT_COLOR.reset)($note)" }
-            print $"($indent)($color)($mark.text)  (arrows ($path | str replace --all "\t" '\t' | str replace --all "\n" '\n') $color)($noteText)($REPORT_COLOR.reset)($dateText)"
+            let noteText = if ($note | is-empty) { "" } else { $"($REPORT_COLOR.reset)($note)" }
+            print $"($indent)($color)($mark.text)  (arrows (cleanDiagnostic ($path | str replace --all "\t" '\t' | str replace --all "\n" '\n')) $color)($noteText)($REPORT_COLOR.reset)($dateText)"
         }
         def printLocalFiles [files: list<record>] {
             for file in $files {
@@ -168,15 +169,15 @@
             diffIgnored | each { |glob| $":\(exclude,glob\)**/($glob)" }
         }
         def commitPatch [repo: string, hash: string, --full] {
-            let patch = (gitSafe $repo -c core.quotePath=false --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...(diffExcluded) | complete | get stdout | readable $in)
+            let patch = (gitSafe $repo --no-pager show --format= --patch --no-color --no-ext-diff --no-textconv -M -C --root $hash -- . ...(diffExcluded) | complete | get stdout | readable $in)
             patchRows $patch $"git show ($hash | str substring 0..7) --" --full=$full
         }
         # the uncommitted changes under `specs` (paths inside the repository; none: all of it), new files included
         def worktreePatch [repo: string, specs: list<string>, --full] {
             let scope = (if ($specs | is-empty) { [ "." ] } else { $specs }) ++ (diffExcluded)
-            let tracked = (gitSafe $repo -c core.quotePath=false --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout | readable $in)
-            let added = (gitSafe $repo -c core.quotePath=false ls-files --others --exclude-standard -z -- ...$scope | complete | get stdout | split row (char nul) | where { |path| $path != "" } | each { |path|
-                gitSafe $repo -c core.quotePath=false --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout | readable $in
+            let tracked = (gitSafe $repo --no-pager diff HEAD --patch --no-color --no-ext-diff --no-textconv -M -- ...$scope | complete | get stdout | readable $in)
+            let added = (gitSafe $repo ls-files --others --exclude-standard -z -- ...$scope | complete | get stdout | split row (char nul) | where { |path| $path != "" } | each { |path|
+                gitSafe $repo --no-pager diff --no-index --patch --no-color --no-ext-diff --no-textconv -- /dev/null $path | complete | get stdout | readable $in
             } | str join)
             patchRows ($tracked + $added) "cfg status -d full" --full=$full
         }
@@ -189,10 +190,12 @@
         #                                      else is there to show them: "x;" -> "x;  # note"
         #        between changed characters    gray dots and gray " -> " without a background, however many
         #                                      spaces and tabs stand there in a row: the characters show the change
-        #      Spaces of a wholly new or removed line stay spaces, they are not what changed; its tabs are marked.
+        #      Spaces of a wholly new or removed line stay spaces, they are not what changed; its tabs are
+        #      " -> " on the background.
         #      The old line of a conflict (gray text): every space taken out is a gray dot, a tab is four empty
         #      columns on the background, since a gray " -> " there would read as code.
-        #   3. Spaces and tabs at the end of a changed line: dots and " -> " on the background of the line's colour.
+        #   3. Spaces and tabs at the end of a line, if the line it replaced did not end with the same: dots and
+        #      " -> " on the background of the line's colour; a single space is a space on that background.
         #   4. A character that must not reach the terminal or cannot be seen is printed as its code on
         #      magenta: \x1b (control), \u{200b} (no width), \u{a0} (poses as a space). A letter of another
         #      alphabet that looks Latin, inside a word with Latin letters, keeps its shape on the same magenta.
@@ -211,23 +214,23 @@
             let name = if $color == "special" { "special" } else if $color in [ $REPORT_COLOR.green $REPORT_COLOR.darkGreen ] { "green" } else if $color in [ $REPORT_COLOR.yellow $REPORT_COLOR.darkYellow ] { "yellow" } else if $color == $REPORT_COLOR.blueBright { "blue" } else { "red" }
             $MARK_STYLE | get (if (onConsole) { "console" } else { "wide" }) | get $name
         }
+        # a byte that is not UTF-8, as readable hands it over
+        const BAD_BYTE_BASE = 0x10ff80
+        const BAD_BYTE = '[\u{10ff80}-\u{10ffff}]'
         # the code a character is printed as (rule 4), null for an ordinary one
+        const INVISIBLE = '[\u{80}-\u{a0}\u{ad}\u{34f}\u{61c}\u{115f}\u{1160}\u{1680}\u{180e}\u{2000}-\u{200f}\u{2028}-\u{202f}\u{205f}-\u{206f}\u{2800}\u{3000}\u{3164}\u{feff}\u{fff9}-\u{fffb}\u{e0000}-\u{e007f}]'
         def charCode [char: string] {
-            let bytes = ($char | into binary | encode hex | str lowercase)
             # a carriage return has a name: it comes with files from Windows, one at the end of every line
             if $char == "\r" { return '\CR' }
-            if $char =~ '[\x00-\x08\x0a-\x1f\x7f-\x9f]' { return ('\x' + ($bytes | str substring (-2)..)) }
-            # a byte that is not UTF-8 (see readable): U+F780 + (byte - 0x80), in UTF-8 "ef 9e|9f xx"
-            if $char =~ '[\u{f780}-\u{f7ff}]' {
-                let last = ($bytes | str substring (-2).. | into int --radix 16)
-                let byte = if ($bytes | str substring 2..3) == "9e" { $last } else { $last + 64 }
-                return ('\x' + ($byte | format number | get lowerhex | str replace "0x" ""))
-            }
-            if $char !~ '[\u{a0}\u{ad}\u{34f}\u{61c}\u{180e}\u{2000}-\u{200f}\u{2028}-\u{202f}\u{205f}-\u{206f}\u{3000}\u{feff}]' { return null }
-            # UTF-8 of two or three bytes back to the number of the character
-            let b = ($char | into binary | into int --endian big)
-            let number = if ($bytes | str length) == 4 { (($b // 256) mod 32) * 64 + ($b mod 64) } else { (($b // 65536) mod 16) * 4096 + ((($b // 256) mod 64) * 64) + ($b mod 64) }
-            '\u{' + ($number | format number | get lowerhex | str replace "0x" "") + '}'
+            let hex = { |number: int| $number | format number | get lowerhex | str replace "0x" "" }
+            let bytes = ($char | into binary | encode hex | split chars | chunks 2 | each { |pair| $pair | str join | into int --radix 16 })
+            if $char =~ '[\x00-\x08\x0a-\x1f\x7f]' { return ('\x' + ($char | into binary | encode hex | str lowercase)) }
+            if $char !~ $BAD_BYTE and $char !~ $INVISIBLE { return null }
+            # UTF-8 back to the number of the character: the first byte without its length bits, then 6 bits of each
+            let lead = (($bytes | first) mod ([ 0 128 32 16 8 ] | get ($bytes | length)))
+            let number = ($bytes | skip 1 | reduce --fold $lead { |byte, sum| $sum * 64 + ($byte mod 64) })
+            # a byte that is not UTF-8 (see readable)
+            if $char =~ $BAD_BYTE { '\x' + (do $hex ($number - $BAD_BYTE_BASE + 128)) } else { '\u{' + (do $hex $number) + '}' }
         }
         # indexes of the letters that pose as Latin: a look-alike in a word that has Latin letters too
         def posingLetters [chars: list<string>] {
@@ -306,7 +309,8 @@
                 $at = $to
             }
             $out += (paintPiece $chars $at $kept $base "same" $posing $alone)
-            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { spaceDot } } | str join)
+            # one space is a space on the background, as everywhere; more are dots
+            let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else if $length - $kept == 1 { " " } else { spaceDot } } | str join)
             if $tail == "" { $out } else { $"($out)(markStyle $trail)($tail)($REPORT_COLOR.reset)" }
         }
         # row index -> the text of the row it replaces or is replaced by, among removed lines directly followed by added ones
@@ -316,6 +320,8 @@
             mut plus = []
             for entry in ($rows | enumerate | append { index: -1, item: { text: " " } }) {
                 let text = $entry.item.text
+                # "[No newline at end of file]" between a removed line and the added one does not part them
+                if ($text | str starts-with "[") { continue }
                 if ($text | str starts-with "-") and ($plus | is-empty) {
                     $minus = ($minus | append $entry.index)
                 } else if ($text | str starts-with "+") and ($minus | is-not-empty) {
@@ -362,25 +368,94 @@
                 let shown = if $color == "" {
                     paintLine $body []
                 } else if $other == null {
-                    paintLine $body [] --base $color --trail $color
+                    paintLine $body [ { from: 0, to: (lineChars $body | length), color: $color } ] --trail $color
                 } else {
-                    paintLine $body [ (diffRange (lineChars $body) (lineChars ($other | str substring 1..)) | insert color $color) ] --dots --trail $color
+                    # spaces at the end that the line had before as well are not a change
+                    let before = ($other | str substring 1..)
+                    let tail = { |line: string| $line | parse --regex '(?<blank>[ \t]*)$' | get 0.blank }
+                    paintLine $body [ (diffRange (lineChars $body) (lineChars $before) | insert color $color) ] --dots --trail (if (do $tail $body) == (do $tail $before) { null } else { $color })
                 }
                 print $"($number)($color)($sign)($REPORT_COLOR.reset)($shown)"
             }
         }
         const MARKER_SIZE = 40
-        # What Git printed, as text. A byte that is not UTF-8 becomes the character U+F780 + (byte - 0x80), which
-        # charCode prints as the byte: "\xe9". That is how the encoding "x-user-defined" reads every byte
-        # from 0x80 up, so the text is read with it, and whatever is good UTF-8 there is read again as UTF-8.
+        # What Git printed, as text. A byte that is not UTF-8 becomes a character of the last 128 of Unicode,
+        # U+10FF80 + (byte - 0x80), which charCode prints as the byte: "\xe9". No font or text uses those.
+        # The text is read with the encoding "x-user-defined", which reads every byte from 0x80 up as one
+        # character, U+F780 + (byte - 0x80); whatever is good UTF-8 there is read again as UTF-8.
         const UTF8_SEQUENCE = '[\u{f7c2}-\u{f7df}][\u{f780}-\u{f7bf}]|[\u{f7e0}-\u{f7ef}][\u{f780}-\u{f7bf}]{2}|[\u{f7f0}-\u{f7f4}][\u{f780}-\u{f7bf}]{3}'
         def readable [output: any] {
             if ($output | describe) != "binary" { return $output }
             let text = ($output | decode utf-8)
             if not ($text | str contains "\u{fffd}") { return $text }
             $output | decode x-user-defined | parse --regex ('(?s)(?<good>[^\u{f780}-\u{f7ff}]+|' + $UTF8_SEQUENCE + ')|(?<byte>.)') | each { |piece|
-                if ($piece.byte | is-not-empty) { $piece.byte } else { $piece.good | encode x-user-defined | decode utf-8 }
+                if ($piece.byte | is-empty) { $piece.good | encode x-user-defined | decode utf-8 } else {
+                    char --integer ($BAD_BYTE_BASE - 128 + ($piece.byte | encode x-user-defined | into int))
+                }
             } | str join
+        }
+        # The number each row of a merged file has in the file of one side; null for a line between the
+        # conflicts that this side does not have (the other side changed it, and Git merged that).
+        # The side's lines of the merged text are compared with its real file: where Git's diff finds no
+        # difference, the line is the same one, and its number is moved by what the differences before it add.
+        def sideNumbers [repo: string, all: list<record>, side: string, real: string] {
+            let folder = (mktemp --directory)
+            $all | each { |row| if $row.kind == "plain" { [ $row.text ] } else { $row | get $side } } | flatten | str join "\n" | save ($folder | path join merged)
+            textLines $real | str join "\n" | save ($folder | path join real)
+            # @@ -<line>,<lines gone> +<line>,<lines come> @@; ",1" is left out
+            let count = { |text: any| if ($text | is-empty) { 1 } else { $text | into int } }
+            let hunks = (gitSafe $repo diff --no-index --no-color -U0 ($folder | path join real) ($folder | path join merged) | complete | get stdout
+                | parse --regex '(?m)^@@ -\d+(?:,(?<gone>\d+))? \+(?<at>\d+)(?:,(?<come>\d+))? @@'
+                | each { |hunk| { at: ($hunk.at | into int), gone: (do $count $hunk.gone), come: (do $count $hunk.come) } })
+            rm --recursive $folder
+            mut numbers = []
+            mut place = 1
+            for row in $all {
+                let at = $place
+                let strange = $row.kind == "plain" and ($hunks | any { |hunk| $at >= $hunk.at and $at < $hunk.at + $hunk.come })
+                # a difference with no lines of the merged text stands after the line it names
+                let moved = ($hunks | where { |hunk| $hunk.at + ([ $hunk.come 1 ] | math max) - 1 < $at } | each { |hunk| $hunk.come - $hunk.gone } | append 0 | math sum)
+                $numbers = $numbers ++ [ (if $strange { null } else { $at - $moved }) ]
+                $place += (if $row.kind == "plain" { 1 } else { $row | get $side | length })
+            }
+            $numbers
+        }
+        # The rows of a conflict from the three versions of a file (ids of Git's objects): merged with markers
+        # no line of a file looks like, so a line that looks like Git's marker stays a line.
+        def conflictRows [repo: string, ids: record] {
+            let text = { |id: string| readable (gitSafe $repo cat-file blob $id | complete | get stdout) }
+            let merged = (readable (gitSafe $repo merge-file --object-id -p --diff3 $"--marker-size=($MARKER_SIZE)" $ids.remote $ids.before $ids.local | complete | get stdout))
+            (conflictBlocks --size $MARKER_SIZE --files { repo: $repo, remote: (do $text $ids.remote), local: (do $text $ids.local) } $merged).rows
+        }
+        # one side deleted the file: the other side's file, whole, as one block; nothing for a file that is not text
+        def oneSideRows [side: string, text: string] {
+            let lines = if ($text | str contains (char nul)) { [] } else { textLines $text }
+            if ($lines | is-empty) { [] } else { [ ({ kind: "block", numbers: { remote: 1, local: 1 }, before: [], remote: [], local: [] } | upsert $side $lines) ] }
+        }
+        # A file left in conflict in the repository (cfg status), as a file of mergeConflict. Git keeps the
+        # three versions in the index: 1 before, 2 the commit the work stopped on, 3 the one being added to it.
+        # After git merge or cherry-pick the second is local; in a rebase (cfg sync) and when the uncommitted
+        # changes are put back after a sync it is remote's, and the third is the local work.
+        def indexConflict [repo: string, path: string] {
+            let exists = { |name: string| [ (gitDirectory $repo) $name ] | path join | path exists }
+            let rebasing = (do $exists "rebase-merge") or (do $exists "rebase-apply")
+            let oursLocal = (do $exists "MERGE_HEAD") or (not $rebasing and ((do $exists "CHERRY_PICK_HEAD") or (do $exists "REVERT_HEAD")))
+            let stages = (gitSafe $repo ls-files --unmerged -z -- $":\(literal\)($path)" | complete | get stdout | split row (char nul) | where { |entry| $entry != "" }
+                | each { |entry| $entry | split row (char tab) | first | split row " " | { id: $in.1, stage: $in.2 } })
+            let id = { |stage: string| $stages | where stage == $stage | get -o 0.id }
+            let ids = { before: (do $id "1"), remote: (do $id (if $oursLocal { "3" } else { "2" })), local: (do $id (if $oursLocal { "2" } else { "3" })) }
+            let sides = ([ (if $ids.before != null { "1" }) (if $ids.remote != null { "2" }) (if $ids.local != null { "3" }) ] | compact)
+            let full = ([ $repo $path ] | path join)
+            let rows = if ($ids | values | all { |id| $id != null }) {
+                conflictRows $repo $ids
+            } else if $ids.remote != null and $ids.local != null {
+                # both added the file: there is no old version to merge with, so the file with Git's markers is read
+                if ($full | path type) == "file" { (conflictBlocks --merged=$oursLocal (readable (open --raw $full))).rows } else { [] }
+            } else if $ids.remote != null or $ids.local != null {
+                let side = if $ids.remote != null { "remote" } else { "local" }
+                oneSideRows $side (readable (gitSafe $repo cat-file blob ($ids | get $side) | complete | get stdout))
+            } else { [] }
+            { path: $path, sides: $sides, rows: $rows, remoteName: "", localName: "", remotePath: "", localPath: "", remark: "" }
         }
         # A merged file with Git's conflict markers (diff3 style) -> { rows, remotePath, localPath }.
         # rows, in the order they are printed: { kind: "block", before, remote, local } with the lines of the
@@ -390,7 +465,9 @@
         # --size: how many characters a marker has; without it, as many as the first marker of the file (a
         # file may ask for its own number in .gitattributes). --merged: the file is left by `git merge`,
         # which puts the local version first; a rebase and merge-tree put remote's first.
-        def conflictBlocks [text: string, --size: int, --merged] {
+        # --files: { repo, remote, local }, the text of the two files: the numbers are then those of the lines
+        # in these files (sideNumbers), not in the merged text, which also holds what the other side changed.
+        def conflictBlocks [text: string, --size: int, --merged, --files: record] {
             let size = ($size | default ($text | parse --regex '(?m)^(?<mark><{7,}) ' | get -o 0.mark | default "<<<<<<<" | str length))
             let mark = { |char: string| "" | fill --character $char --width $size }
             let starts = { open: $"(do $mark '<') ", before: (do $mark "|"), middle: (do $mark "="), close: $"(do $mark '>') " }
@@ -424,7 +501,11 @@
                     if $side != "before" { $numbers = ($numbers | upsert $side (($numbers | get $side) + 1)) }
                 }
             }
-            let all = $all
+            let all = if $files == null { $all } else {
+                let remote = (sideNumbers $files.repo $all "remote" $files.remote)
+                let local = (sideNumbers $files.repo $all "local" $files.local)
+                $all | enumerate | each { |row| $row.item | merge { numbers: { remote: ($remote | get $row.index), local: ($local | get $row.index) } } }
+            }
             let near = ($all | enumerate | where { |row| $row.item.kind == "block" } | each { |row| seq ($row.index - 2) ($row.index + 2) } | flatten)
             mut rows = []
             mut skipped = false
@@ -471,17 +552,13 @@
                     # The lines come from a merge of the three versions with markers no line of a file looks
                     # like; the file Git merged gives only the names. Without an old version: that file.
                     let ids = ([ "2" "1" "3" ] | each { |side| $stages | where path == $path and side == $side | get -o 0.id })
-                    let rows = if ($ids | length) < 3 { $merged.rows } else {
-                        (conflictBlocks --size $MARKER_SIZE (readable (gitSafe $repo merge-file --object-id -p --diff3 $"--marker-size=($MARKER_SIZE)" ...$ids | complete | get stdout))).rows
-                    }
+                    let rows = if ($ids | length) < 3 { $merged.rows } else { conflictRows $repo { remote: $ids.0, before: $ids.1, local: $ids.2 } }
                     $entry | merge $merged | merge { rows: $rows }
                 } else {
                     # one side deleted the file: the other side's file, whole, as one block
                     let side = if "2" in $sides { "remote" } else { "local" }
                     let text = (gitSafe $repo cat-file blob $"(if $side == "remote" { $remote } else { $local }):($path)" | complete | get stdout)
-                    let text = (readable $text)
-                    let lines = if ($text | str contains (char nul)) { [] } else { textLines $text }
-                    $entry | merge { remotePath: "", localPath: "", rows: (if ($lines | is-empty) { [] } else { [ ({ kind: "block", numbers: { remote: 1, local: 1 }, before: [], remote: [], local: [] } | upsert $side $lines) ] }) }
+                    $entry | merge { remotePath: "", localPath: "", rows: (oneSideRows $side (readable $text)) }
                 }
             })
             { files: $files, remote: $remote, local: $local }
@@ -501,6 +578,10 @@
                     "23" => [ "added" "added" ]
                     "12" => [ "edited" "deleted" ]
                     "13" => [ "deleted" "edited" ]
+                    # a file renamed differently by the two sides, in the repository: three names, a version each
+                    "1" => [ "renamed" "renamed" ]
+                    "2" => [ "this name" "another name" ]
+                    "3" => [ "another name" "this name" ]
                     _ => []
                 }
             }
@@ -582,7 +663,10 @@
             let put = ($mine | skip $changed.from | take ($changed.to - $changed.from))
             let theirPut = ($theirs | skip $their.from | take ($their.to - $their.from))
             if ($put | length) > $COMMON_RUN_LIMIT or ($theirPut | length) > $COMMON_RUN_LIMIT { return $whole }
-            let run = (commonRun $put $theirPut)
+            # the two rows must name the same run when several are as long ("foo-bar" and "bar-foo"): both
+            # look it up in the same order
+            let first = ($put | str join) <= ($theirPut | str join)
+            let run = if $first { commonRun $put $theirPut } else { commonRun $theirPut $put | if $in == null { null } else { { a: $in.b, length: $in.length } } }
             if $run == null or ($run.length < 3 and $run.length < ([ ($put | length) ($theirPut | length) ] | math min)) { return $whole }
             let from = $changed.from + $run.a
             [ { from: $changed.from, to: $from, color: $color } { from: $from, to: ($from + $run.length), color: $REPORT_COLOR.blueBright } { from: ($from + $run.length), to: $changed.to, color: $color } ] | where { |span| $span.to > $span.from }
@@ -681,8 +765,8 @@
         def printConflictRows [rows: list<record>, indent: string, --full] {
             let numbered = ($rows | where kind != "gap")
             let widths = {
-                remote: ($numbered | each { |row| $row.numbers.remote + ($row.remote? | default [] | length) } | append 1 | math max | into string | str length)
-                local: ($numbered | each { |row| $row.numbers.local + ($row.local? | default [] | length) } | append 1 | math max | into string | str length)
+                remote: ($numbered | each { |row| ($row.numbers.remote | default 0) + ($row.remote? | default [] | length) } | append 1 | math max | into string | str length)
+                local: ($numbered | each { |row| ($row.numbers.local | default 0) + ($row.local? | default [] | length) } | append 1 | math max | into string | str length)
             }
             # the two columns of one row; a side without a number there gets "-"
             let columns = { |remote: any, local: any|
@@ -712,7 +796,7 @@
             for file in $conflict.files {
                 # the same file under two names: the side that kept the old name is the one that did not rename
                 let path = if $file.remotePath not-in [ "" $file.path ] { $"($file.remotePath) -> ($file.path)" } else if $file.localPath not-in [ "" $file.path ] { $"($file.localPath) -> ($file.path)" } else { $file.path }
-                printFileLine $REPORT_INDENT.detail "U" $path "" --note (conflictActions $file)
+                printFileLine $REPORT_INDENT.detail "U" $path "" --note $"  (conflictActions $file)"
                 printConflictRows $file.rows $REPORT_INDENT.patch
             }
             if $kept {
@@ -750,7 +834,7 @@
                 # no mtime for files absent from the worktree (other branch), "?" only for deletions
                 let date = if $mtime { (fileRecord $repo $letter $newPath).date } else { "" }
                 let date = if $date == "?" and $letter != "D" { "" } else { $date }
-                printFileLine $REPORT_INDENT.detail $letter $"($path)($counts)" $date
+                printFileLine $REPORT_INDENT.detail $letter $path $date --note $counts
                 printHunkRows ($hunks | get -o $newPath | default []) $REPORT_INDENT.patch
             }
             if $silent > 0 { print $"($REPORT_INDENT.detail)($REPORT_COLOR.darkGray)[the lines of ($silent) more files: git -C ($repo) show ($hash | str substring 0..7)]($REPORT_COLOR.reset)" }
@@ -822,12 +906,12 @@
                 printHistoryCommit $repo "A" $commit --mtime --diff ($env.CFG_COMMIT_DIFF? | default null)
             }
         }
-        # Text of a file, a commit message or a file name, safe to print: a control character (an escape sequence
-        # that recolours or moves the cursor among them) is shown as its code, \x1b, and does nothing. Tab stays.
+        # A commit message, a file name or a line of Git's own output, safe to print: a control or invisible
+        # character (an escape sequence that recolours or moves the cursor, a mark that reverses the line)
+        # is shown as its code, \x1b or \u{202e}, and does nothing. Tab stays.
         def cleanDiagnostic [line: string] {
-            let control = '[\x00-\x08\x0a-\x1f\x7f-\x9f]'
-            if $line !~ $control { return $line }
-            $line | split chars | each { |char| if $char =~ $control { '\x' + ($char | into binary | encode hex | str lowercase) } else { $char } } | str join
+            if $line !~ '[\x00-\x08\x0a-\x1f\x7f]' and $line !~ $INVISIBLE and $line !~ $BAD_BYTE { return $line }
+            $line | split chars | each { |char| charCode $char | default $char } | str join
         }
         def printPatchLine [line: string, indent?: string] {
             let color = if ($line | str starts-with "diff ") or ($line | str starts-with "--- ") or ($line | str starts-with "+++ ") { $REPORT_COLOR.whiteBold

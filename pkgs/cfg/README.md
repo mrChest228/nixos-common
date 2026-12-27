@@ -157,16 +157,17 @@ Repairs owners and modes of the config repositories.
   colours: what is gone. A marked piece has the colour of the line's sign or number column, never another.
 - Spaces and tabs are shown only inside a difference, the same in every row. A tab is ` -> `, four columns.
   A space next to another space or a tab is `·`; a single space stays a space. Between changed characters
-  they are gray without a background; at the edge of a difference and at the end of a line they stand on
-  the background of the change. Changed text is never gray, so a gray `·` or ` -> ` is not code.
+  they are gray without a background; at the edge of a difference, and at the end of a line that did not
+  end with them before, they stand on the background of the change. Changed text is never gray, so a gray `·` or ` -> ` is not code.
   A wholly new or removed line keeps its spaces; its tabs are ` -> ` on the background.
 - Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`, `\u{2066}`) and do nothing to
   the terminal; a letter of another alphabet posing as Latin inside a Latin word gets the same background.
 - The kernel console (`TERM=linux`): the same 16 colours, backgrounds from the 8 dark ones with black text,
   `v ^ x` instead of `↓ ↑ ✗`. `·` stays: it is in the console fonts and is not a full stop.
 - A conflict has two columns of numbers: remote's (yellow) and the local one (green), `-` where that side has
-  no such line; the space between the columns is never coloured. A line nobody touched: one uncoloured row
-  with both numbers. A line somebody touched: up to three rows, the old line first:
+  no such line; the space between the columns is never coloured. A number is that of the line in the side's
+  own file. A line nobody touched: one uncoloured row with both numbers; a line between the conflicts that
+  only one side changed (Git merged it) has that side's number alone. A line somebody touched: up to three rows, the old line first:
   - no number: the old line, gray. What was taken out of it is dark yellow (by remote), dark green (by
     local), red (by both); a line a side deleted is taken out whole;
   - remote's number: remote's line now. Uncoloured: remote left the old line as it was. Yellow where it
@@ -182,6 +183,8 @@ Repairs owners and modes of the config repositories.
 - A changed line of a diff shows only what differs when it stands in place of an old one: one for one when
   as many lines were added as removed, else by the same similarity.
 - A conflict left by `git merge` and one left by a rebase of `cfg sync` are shown with the same sides.
+  After `git cherry-pick` local is what is here; after `git stash pop` remote is the last commit.
+  `cfg commit` refuses a file with a conflict in it.
   Bytes that are not UTF-8 are printed by their code, `\xe9`; a carriage return is `\CR`. A tab or a line break in a file name: `\t`, `\n`.
 - The kernel console has no bright backgrounds, and its dark yellow is brown by default: remote's marked
   spaces look orange there until the console palette is changed (`console.colors`).

@@ -50,15 +50,8 @@
             if $diff != "no" { $env.CFG_COMMIT_DIFF = $diff }
             let msg = (buildMessage $message)
             # with paths, a repository none of them is in commits nothing
-            let known = { |repo: string, spec: string| gitSafe $repo ls-files --cached --others --exclude-standard -- $spec | complete | get stdout | is-not-empty }
-            # with --hosts a path may be in some of the repositories only; in none of them it is a mistake
-            let places = ($picked | items { |repo, specs| $specs | each { |spec| { repo: $repo, spec: $spec } } } | flatten)
-            for spec in ($places | get spec | uniq) {
-                let repos = ($places | where spec == $spec | get repo)
-                let name = ($spec | str replace ":(glob)" "")
-                if not ($repos | any { |repo| do $known $repo $spec }) { error make { msg: $"($name): no such file in ($repos | path basename | str join ", ")" } }
-            }
-            let specs = { |repo: string| if ($paths | is-empty) { null } else { $picked | get -o $repo | default [] | where { |spec| do $known $repo $spec } } }
+            let found = (knownSpecs $picked)
+            let specs = { |repo: string| if ($paths | is-empty) { null } else { $found | get -o $repo | default [] } }
             mut anyPrinted = false
 
             if $doCommon {

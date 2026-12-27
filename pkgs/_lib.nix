@@ -195,7 +195,7 @@
             let dir = (if $host == "cur" { "${vars.host}" } else if $host in [ "com" "common" ] { "common" } else { $host })
             if $dir !~ '^[A-Za-z0-9_][A-Za-z0-9_.-]*$' { error make { msg: $"($host): not a repo name" } }
             let repo = $"${vars.configPath}/($dir)"
-            if not ($"($repo)/.git" | path exists) { error make { msg: $"($repo) is not a config repo" } }
+            if not ($"($repo)/.git" | path exists) { error make { msg: $"($host): no repository ($repo); --hosts takes every word up to the next flag" } }
             $repo
         }
         def repoFromPath [path: string] {
@@ -258,7 +258,7 @@
             # the host key ${hostKey} both reaches origin and signs every commit made here (commit, amend, rebase);
             # commit-tree ignores commit.gpgSign and is given -S where it is called
             let gitArgs = [
-                -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false
+                -C $repo -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.quotePath=false
                 -c "core.sshCommand=${bin.ssh} -i ${hostKey} -o IdentitiesOnly=yes"
                 -c gpg.format=ssh -c "gpg.ssh.program=${bin."ssh-keygen"}" -c "user.signingKey=${hostKey}" -c commit.gpgSign=true
                 -c "gpg.ssh.allowedSignersFile=${signers}"

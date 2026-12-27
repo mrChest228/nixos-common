@@ -66,7 +66,8 @@
                 let indexStatus = ($status | str substring 0..0)
                 let worktreeStatus = ($status | str substring 1..1)
                 # both letters set by a merge that stopped: the file holds a conflict
-                let letter = if $status in [ "DD" "AU" "UD" "UA" "DU" "AA" "UU" ] { "U" } else { [$indexStatus $worktreeStatus] | each { |mark| $marks | get --optional $mark } | where { |mark| $mark != null } | first | default "?" }
+                # a file that is gone is deleted, whatever was staged before that
+                let letter = if $status in [ "DD" "AU" "UD" "UA" "DU" "AA" "UU" ] { "U" } else if $worktreeStatus == "D" { "D" } else { [$indexStatus $worktreeStatus] | each { |mark| $marks | get --optional $mark } | where { |mark| $mark != null } | first | default "?" }
                 let path = ($line | str substring 3..)
                 let oldPath = if $letter in [ "R" "C" ] {
                     $i = $i + 1
@@ -77,7 +78,9 @@
                 if not $unstaged_only or $unstaged { $files = ($files | append (fileRecord $repo $letter $path $displayPath)) }
                 $i = $i + 1
             }
-            $files
+            # git rm --cached: Git lists the file twice, as deleted and as new. It is one file that changed.
+            let twice = ($files | get name | uniq --repeated)
+            $files | where { |file| $file.name not-in $twice or $file.letter == "?" } | each { |file| if $file.name in $twice { $file | merge { letter: "M" } } else { $file } }
         }
         # the paths as given on a command line -> { repo: [ what Git is asked for inside it ] }. A relative path
         # is looked up from where the command runs, or in every repository of --hosts (repos):
@@ -96,6 +99,20 @@
                 let inside = if $full == $root { "." } else { $full | path relative-to $root }
                 $found | upsert $repo (($found | get -o $repo | default []) | append (if $inside =~ '[*?\[]' { $":\(glob\)($inside)" } else { $inside }))
             }
+        }
+        # The paths a command was given must be files Git knows or sees: a mistyped name is an error before
+        # anything is done. With --hosts a path may be in some of the repositories only; in none is a mistake.
+        # picked: what pathSpecs gives -> the same without the paths their repository does not have
+        def knownSpecs [picked: record] {
+            let known = { |repo: string, spec: string| gitSafe $repo ls-files --cached --others --exclude-standard -- $spec | complete | get stdout | is-not-empty }
+            let places = ($picked | items { |repo, specs| $specs | each { |spec| { repo: $repo, spec: $spec, known: (do $known $repo $spec) } } } | flatten)
+            for spec in ($places | get spec | uniq) {
+                let here = ($places | where spec == $spec)
+                if not ($here | any { |place| $place.known }) {
+                    error make { msg: $"($spec | str replace ":\(glob\)" ""): no such file in ($here.repo | path basename | str join ", "); a path is every word up to the next flag" }
+                }
+            }
+            $picked | items { |repo, specs| { repo: $repo, specs: ($places | where repo == $repo and known | get spec) } } | reduce --fold {} { |one, all| $all | insert $one.repo $one.specs }
         }
         # --hosts as readArguments gives it -> the repositories it names; null when the flag is not there
         def hostsRepos [hosts: any] {
@@ -152,7 +169,8 @@
         def checkStaged [repo: string, specs: list<string>, --no-add] {
             let names = { |...scope: string| gitSafe $repo diff --cached --name-only --no-renames -z -- ...$scope | complete | get stdout | split row (char nul) | where { |name| $name != "" } }
             let staged = (do $names)
-            if ($staged | is-empty) or ($no_add and ($specs | is-empty)) { return }
+            if ($specs | is-empty) and ($no_add or ($staged | is-empty)) { return }
+            if ($staged | is-empty) and not $no_add { return }
             let outside = if ($specs | is-empty) { [] } else { $staged | where { |name| $name not-in (do $names ...$specs) } }
             let unstaged = (worktreeFiles $repo $specs --unstaged-only)
             let unstage = $"git -C ($repo) restore --staged .  takes everything out of staged"
@@ -165,10 +183,12 @@
                 error make { msg: $"($repo): --no-add with --paths, and under the paths there are changes that are not staged:(do $list $unstaged.name)\nuse one of the two: --no-add commits what is staged, --paths the files as they are now; or: ($unstage)" }
             }
             printRepoHeading $repo
-            print $"($REPORT_INDENT.branch)something is staged, and these are not:"
+            print $"($REPORT_INDENT.branch)staged by hand:"
+            for name in $staged { print $"($REPORT_INDENT.item)($REPORT_COLOR.darkGray)(cleanDiagnostic $name)($REPORT_COLOR.reset)" }
+            print $"($REPORT_INDENT.branch)changed and not staged:"
             printLocalFiles $unstaged
-            print $"($REPORT_INDENT.branch)or run: cfg commit --no-add  commits only what is staged"
-            print $"($REPORT_INDENT.branch)        ($unstage)"
+            print $"($REPORT_INDENT.branch)instead: cfg commit --no-add  commits only what is staged"
+            print $"($REPORT_INDENT.branch)         ($unstage)"
             if not (askYes "Add these files to staged too?") { error make { msg: $"($repo): nothing committed" } }
         }
         # specs: null commits every change; a list of paths inside the repository commits only them (none:
@@ -176,6 +196,11 @@
         def commitRepo [repo: string, message: string, specs: any, --no-add] {
             if $specs == [] { return { files: (worktreeFiles $repo), committed: false, hash: "" } }
             let specs = ($specs | default [])
+            # a file with Git's conflict markers in it would be committed and pushed as it is
+            let conflicts = (worktreeFiles $repo $specs | where letter == "U")
+            if ($conflicts | is-not-empty) {
+                error make { msg: $"($repo): a conflict is left in:($conflicts.name | each { |name| $"\n    (cleanDiagnostic $name)" } | str join)\nedit the files, then git -C ($repo) add <file>; cfg status --diff full shows the conflict" }
+            }
             checkStaged $repo $specs --no-add=$no_add
             # after checkStaged the index holds nothing the command must leave out, so the index is what is committed
             if $no_add { } else if ($specs | is-not-empty) {
@@ -227,7 +252,7 @@
                     printBranchHeading $branch
                     printLocalDiff $repo $changes.files (historyCommits $repo [ $changes.hash ])
                 }
-                if $reason == "held" { warnHeld $repo } else { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed; cfg sync merges with remote($REPORT_COLOR.reset)" }
+                if $reason == "held" { warnHeld $repo } else { print -e $"($REPORT_COLOR.yellowBold)($repo): not pushed; cfg sync goes on from here($REPORT_COLOR.reset)" }
                 true
             }
             if $local { return (do $kept "stopped") }

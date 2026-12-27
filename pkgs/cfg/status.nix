@@ -53,7 +53,7 @@
             if $given.back != null and ($paths | is-not-empty) { error make { msg: "a commit is shown whole: no paths with -N" } }
             let chosen = if $all { configRepos } else { $named | default [ (currentRepo --single) ] }
             if $given.back != null { return (statusCommit $chosen $given.back $given.branches? $diff) }
-            let picked = (pathSpecs $paths $named)
+            let picked = (knownSpecs (pathSpecs $paths $named))
             let repos = if ($paths | is-not-empty) { $picked | columns } else { $chosen }
             mut printed = false
             for repo in $repos {
@@ -67,20 +67,20 @@
                 print $"($REPORT_INDENT.branch)($REPORT_COLOR.branch)(statusBranch $repo):($REPORT_COLOR.reset)(if ($state | is-empty) { "" } else { $"  ($REPORT_COLOR.yellowBold)($state | str join ', ')($REPORT_COLOR.reset)" })"
                 if ($moved.remote | is-not-empty) {
                     printSectionHeading "remote"
-                    for commit in $moved.remote { printHistoryCommit $repo "A" $commit --diff $given.diff? }
+                    for commit in $moved.remote { printHistoryCommit $repo "A" $commit --diff $diff }
                 }
                 if ($moved.local | is-not-empty) or (($moved.remote | is-not-empty) and ($files | is-not-empty)) { printSectionHeading "local" }
-                for commit in $moved.local { printHistoryCommit $repo "A" $commit --diff $given.diff? }
+                for commit in $moved.local { printHistoryCommit $repo "A" $commit --diff $diff }
                 let rows = if $diff == "no" { {} } else { worktreePatch $repo $specs --full=($diff == "full") }
                 for file in $files {
-                    printFileLine $REPORT_INDENT.section (if $file.letter == "?" { "A" } else { $file.letter }) $file.path $file.date
-                    if $diff == "no" { continue }
-                    let full = ([ $repo $file.name ] | path join)
-                    if $file.letter == "U" and ($full | path type) == "file" {
-                        printConflictRows (conflictBlocks --merged=(([ (gitDirectory $repo) MERGE_HEAD ] | path join | path exists)) (readable (open --raw $full))).rows $REPORT_INDENT.item --full=($diff == "full")
-                    } else {
-                        printHunkRows ($rows | get -o $file.name | default []) $REPORT_INDENT.item
+                    if $file.letter == "U" {
+                        let conflict = (indexConflict $repo $file.name)
+                        printFileLine $REPORT_INDENT.section "U" $file.path $file.date --note $"  (conflictActions $conflict)"
+                        if $diff != "no" { printConflictRows $conflict.rows $REPORT_INDENT.item --full=($diff == "full") }
+                        continue
                     }
+                    printFileLine $REPORT_INDENT.section (if $file.letter == "?" { "A" } else { $file.letter }) $file.path $file.date
+                    if $diff != "no" { printHunkRows ($rows | get -o $file.name | default []) $REPORT_INDENT.item }
                 }
             }
             if not $printed { print $"($REPORT_COLOR.darkGray)nothing to commit($REPORT_COLOR.reset)" }

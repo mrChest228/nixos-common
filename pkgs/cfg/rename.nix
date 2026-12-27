@@ -68,9 +68,11 @@
             }
             let withCommon = $target == $common or (not $single and $commonOld == $old)
 
+            if not (is-terminal --stdin) { error make { msg: "rename asks before it rewrites a commit: run it in a terminal" } }
+            # which commit: -N is easy to get wrong
+            print $"($targetRevision | str substring 0..7)  (cleanDiagnostic $old)\n      ->  (cleanDiagnostic $newMsg)"
             if $withCommon and $target != $common { print $"Will be renamed in ($target | path basename) + common" } else { print $"Will be renamed only in ($target | path basename)" }
-            let reply = (input "Rename? [Y/n]: " | str lowercase)
-            if not ($reply == "" or $reply == "y" or $reply == "ye" or $reply == "yes") { return }
+            if not (askYes "Rename?") { return }
 
             mut targetRelocked = false
             if $withCommon {
