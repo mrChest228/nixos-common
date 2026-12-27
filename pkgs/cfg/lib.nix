@@ -69,7 +69,8 @@
                 # a file that is gone is deleted, whatever was staged before that
                 let letter = if $status in [ "DD" "AU" "UD" "UA" "DU" "AA" "UU" ] { "U" } else if $worktreeStatus == "D" { "D" } else { [$indexStatus $worktreeStatus] | each { |mark| $marks | get --optional $mark } | where { |mark| $mark != null } | first | default "?" }
                 let path = ($line | str substring 3..)
-                let oldPath = if $letter in [ "R" "C" ] {
+                # Git lists the old name of a renamed or copied file as the next entry
+                let oldPath = if $indexStatus in [ "R" "C" ] {
                     $i = $i + 1
                     $entries | get $i
                 } else { null }
@@ -104,7 +105,10 @@
         # anything is done. With --hosts a path may be in some of the repositories only; in none is a mistake.
         # picked: what pathSpecs gives -> the same without the paths their repository does not have
         def knownSpecs [picked: record] {
-            let known = { |repo: string, spec: string| gitSafe $repo ls-files --cached --others --exclude-standard -- $spec | complete | get stdout | is-not-empty }
+            # a file here, or one whose removal is staged (git rm)
+            let known = { |repo: string, spec: string|
+                [ [ ls-files --cached --others --exclude-standard ] [ diff --cached --name-only ] ] | any { |list| gitSafe $repo ...$list -- $spec | complete | get stdout | is-not-empty }
+            }
             let places = ($picked | items { |repo, specs| $specs | each { |spec| { repo: $repo, spec: $spec, known: (do $known $repo $spec) } } } | flatten)
             for spec in ($places | get spec | uniq) {
                 let here = ($places | where spec == $spec)
@@ -120,11 +124,14 @@
             if ($hosts | is-empty) { error make { msg: "--hosts needs a name: --hosts com VICTUS" } }
             $hosts | each { |name| hostRepo $name } | uniq
         }
-        # Words of a command line for a command that takes a number like -2, which Nushell reads as a flag it
-        # does not know. valued: { name: [ --long -l ] } for the flags followed by a value, switches: the same
-        # for those without one, lists: the same for those followed by any number of words, up to the next flag
-        # or the end. -> { words, back: the number without its minus or null, <name>: value, true or list }
-        def readArguments [args: list<string>, valued: record, switches: record, lists: record = {}] {
+        # Words of a command line, for what a Nushell signature cannot take: a flag followed by several words,
+        # and a number like -2, which Nushell reads as a flag it does not know.
+        #   valued: { name: [ --long -l ] }, the flags followed by a value
+        #   switches: the same for those without one
+        #   lists: the same for those followed by any number of words, up to the next flag or the end
+        #   --back: the command takes a number like -2
+        # -> { words, back: the number without its minus or null, <name>: value, true or list }
+        def readArguments [args: list<string>, valued: record, switches: record, lists: record = {}, --back] {
             let names = { |forms: record, arg: string| $forms | transpose name forms | where { |flag| $arg in $flag.forms } | get -o 0.name }
             mut found: record = { words: [], back: null }
             mut literal = false
@@ -143,7 +150,7 @@
                 $list = (do $names $lists $arg | default "words")
                 if $list != "words" {
                     $found = ($found | upsert $list ($found | get -o $list | default []))
-                } else if $arg =~ '^-\d+$' {
+                } else if $back and $arg =~ '^-\d+$' {
                     $found = ($found | upsert back ($arg | str substring 1.. | into int))
                 } else if (do $names $valued $arg) != null {
                     $i += 1

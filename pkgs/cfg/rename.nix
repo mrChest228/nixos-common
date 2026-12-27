@@ -22,7 +22,7 @@
             $newHead
         }
         def --wrapped "cfg rename" [...args: string] {
-            let given = (readArguments $args {} { single: [ "--single" "-s" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ] })
+            let given = (readArguments --back $args {} { single: [ "--single" "-s" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ] })
             if ($given.help? | default false) { print $RENAME_USAGE; return }
             if ($given.words | is-empty) { error make { msg: $RENAME_USAGE } }
             let message = ($given.words | str join " ")
