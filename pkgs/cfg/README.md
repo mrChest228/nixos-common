@@ -8,14 +8,15 @@ Every commit is signed with the host key and pushed, unless the repository is on
 | Written | Means |
 |---|---|
 | nothing | the repository the current directory is in; outside of any: this host's. `cfg sync`: every repository; `cfg commit`: `common` goes with it unless `-s` |
-| `--host NAME`, `-h NAME` | the repository of that name |
+| `--hosts NAMES`, `-h NAMES` | the repositories of these names: every word up to the next flag. `--hosts com VICTUS` |
 | `-h cur`, `-h com` | this host's, `common` |
 | `-h PATH` | the repository that path is in (`.`, `~/work/nixos-common/sys`) |
 | `--all`, `-a` | every repository |
 
 ## Paths
 
-A relative path starts in the current directory, or in the repository of `--host` when it is given.
+A relative path starts in the current directory, or in every repository of `--hosts` when it is given.
+A message and paths without a flag go before `--hosts`: `cfg commit fix fonts --hosts com VICTUS`.
 
 | Written | Means |
 |---|---|
@@ -52,8 +53,8 @@ have, all of them. What is changed and not committed comes after them, in the sa
 | Flag | |
 |---|---|
 | `-N` | a commit instead: `-0` is the last one, `-1` the one before it, as in `cfg rename`. Shows its lock changes and files, and nothing else: no remote, no uncommitted changes |
-| `--branch X`, `-b X` | with `-N`: of branch X, without checking it out |
-| `--host`, `--all`, `--diff` | see above |
+| `--branches NAMES`, `-b NAMES` | with `-N`: of these branches, without checking them out |
+| `--hosts`, `--all`, `--diff` | see above |
 
 ```
 cfg status                      # names of the changed files
@@ -75,7 +76,7 @@ Syncs, commits, signs, pushes. No message: `HOST: Commit 2026-12-22 21:43:05 +03
 | `--no-add`, `-n` | commit only what `git add` already staged. With `-p` it is a check: an error if something is staged outside the paths or not staged under them |
 | `--single`, `-s` | only the selected repository, not `common` with it |
 | `--all`, `-a` | `common` and every host's repository |
-| `--host`, `--diff` | see above |
+| `--hosts`, `--diff` | see above |
 
 - The message is every word outside `-p`, joined with spaces (quotes are not needed); it is never read as a path. Paths go after
   `-p`. `-p` without a message: the automatic name.
@@ -101,7 +102,7 @@ Renames a commit and pushes. Asks before it does.
 |---|---|
 | `-N` | which commit: none or `-0` is the last one, `-1` the one before it |
 | `--single`, `-s` | only the selected repository |
-| `--host` | see above |
+| `--hosts` | see above |
 
 ```
 cfg rename "niri: blur"
@@ -115,22 +116,22 @@ Fetch, rebase, push. The only command that may take a rewritten history or commi
 
 | Flag | |
 |---|---|
-| `--branch X`, `-b X` | that branch wherever it exists, without checking it out; several: `-b main server` |
+| `--branches NAMES`, `-b NAMES` | these branches wherever they exist, without checking them out: `-b main server` |
 | `--all`, `-a` | every local branch |
 | `--quiet`, `-q` | what the timer runs: all branches, no questions |
-| `--host` | see above; several: `-h com VICTUS` |
+| `--hosts` | see above |
 
 ```
 cfg sync
 cfg sync -h cur
 cfg sync -b server
-cfg sync --host com VICTUS --branch main server # only these repositories and branches
+cfg sync --hosts com VICTUS --branches main server # only these repositories and branches
 ```
 
-### `cfg hold [target]`, `cfg unhold [target]`, `cfg hold-list`
+### `cfg hold [targets]`, `cfg unhold [targets]`, `cfg hold-list`
 
 A held repository is neither fetched nor pushed; commits and renames still work and stay local.
-The hold survives a reboot. Target: nothing or `.` (the repository I am in), a path, a name, `cur`, `com`, `all`.
+The hold survives a reboot. Targets, one or several: nothing or `.` (the repository I am in), a path, a name, `cur`, `com`, `all`.
 
 ```
 cfg hold

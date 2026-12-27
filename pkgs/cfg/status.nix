@@ -1,15 +1,15 @@
 { vars }:
 ''
         # cfg status: what is changed and not committed: under the given files and directories, else in the
-        # repository of --host, else in the one the current directory is in, else in this host's. --all: in every repository.
+        # repositories of --hosts, else in the one the current directory is in, else in this host's. --all: in every repository.
         # cfg status -N: the commit N before the last one of the branch (-0 is the last one, as in cfg rename), with its lock
-        # changes and files; --branch: of that branch instead of the checked-out one.
+        # changes and files; --branches: of those branches instead of the checked-out one.
         # Above the files, as in the report of cfg sync: "remote", the commits downloaded by the last sync and
         # not taken into the branch (not signed by a known host, in conflict, on hold); "local", the commits not
         # yet on remote, and the files.
         # --diff: the changed lines too (DIFF_MODES); a file with a conflict shows its three versions.
         # "no" unless given for what is not committed, "short" for a commit. Reads only: no lock, no network.
-        const STATUS_USAGE = "Usage: cfg status [paths...] [-N] [--branch (-b) <branch>] [--host (-h) <host|cur|com|path>] [--all (-a)] [--diff (-d) <no|short|full>]"
+        const STATUS_USAGE = "Usage: cfg status [paths...] [-N] [--branches (-b) <branch...>] [--hosts (-h) <host|cur|com|path>...] [--all (-a)] [--diff (-d) <no|short|full>]"
         # the branch being rebased has no HEAD of its own until the rebase ends
         def statusBranch [repo: string] {
             let branch = (repoBranch $repo)
@@ -17,8 +17,10 @@
             try { open --raw ([ (gitDirectory $repo) "rebase-merge" "head-name" ] | path join) | str trim | str replace "refs/heads/" "" } catch { "no branch" }
         }
         # one commit of each repository: `back` commits from the end of `branch` (null: the checked-out one)
-        def statusCommit [repos: list<string>, back: int, branch: any, diff: string] {
-            for repo in $repos {
+        def statusCommit [repos: list<string>, back: int, branches: any, diff: string] {
+            for pick in ($repos | each { |repo| $branches | default [ null ] | each { |branch| { repo: $repo, branch: $branch } } } | flatten) {
+                let repo = $pick.repo
+                let branch = $pick.branch
                 let name = ($branch | default (statusBranch $repo))
                 let found = (gitSafe $repo rev-parse -q --verify $"($branch | default HEAD)~($back)^{commit}" | complete)
                 printRepoHeading $repo
@@ -40,17 +42,19 @@
         }
         # --wrapped: Nushell would refuse -1 as a flag it does not know, so the words are read by readArguments
         def --wrapped "main status" [...args: string] {
-            let given = (readArguments $args { host: [ "--host" "-h" ], diff: [ "--diff" "-d" ], branch: [ "--branch" "-b" ] } { all: [ "--all" "-a" ], help: [ "--help" ] })
+            let given = (readArguments $args { diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
             if ($given.help? | default false) { print $STATUS_USAGE; return }
             let paths = $given.words
-            let host = $given.host?
+            let named = (hostsRepos $given.hosts?)
+            if $given.branches? == [] { error make { msg: "--branches needs a name: cfg status -0 --branches main" } }
             let all = ($given.all? | default false)
             let diff = (diffMode $given.diff? (if $given.back == null { "no" } else { "short" }))
-            if $given.back == null and $given.branch? != null { error make { msg: "--branch goes with a commit: cfg status -0 --branch <branch>" } }
+            if $given.back == null and $given.branches? != null { error make { msg: "--branches goes with a commit: cfg status -0 --branches <branch...>" } }
             if $given.back != null and ($paths | is-not-empty) { error make { msg: "a commit is shown whole: no paths with -N" } }
-            if $given.back != null { return (statusCommit (if $all { configRepos } else { [ (currentRepo $host --single) ] }) $given.back $given.branch? $diff) }
-            let picked = (pathSpecs $paths $host)
-            let repos = if ($paths | is-not-empty) { $picked | columns } else if $all { configRepos } else { [ (currentRepo $host --single) ] }
+            let chosen = if $all { configRepos } else { $named | default [ (currentRepo --single) ] }
+            if $given.back != null { return (statusCommit $chosen $given.back $given.branches? $diff) }
+            let picked = (pathSpecs $paths $named)
+            let repos = if ($paths | is-not-empty) { $picked | columns } else { $chosen }
             mut printed = false
             for repo in $repos {
                 let specs = ($picked | get -o $repo | default [])

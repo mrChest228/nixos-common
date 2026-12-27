@@ -1,25 +1,25 @@
 { vars, bin }:
 ''
-        const SYNC_USAGE = "Usage: cfg sync [--host (-h) <host|cur|com|path>...] [--all (-a) | --branch (-b) <branch>...] [--quiet (-q)]"
+        const SYNC_USAGE = "Usage: cfg sync [--hosts (-h) <host|cur|com|path>...] [--all (-a) | --branches (-b) <branch...>] [--quiet (-q)]"
         # fetch + rebase, then push, per branch. Default: the current branch of every repo (or of those of
-        # --host); --all: every local branch; --branch: those branches where they exist locally, without
-        # checkout. --host and --branch take every word up to the next flag: --host com VICTUS --branch main server.
+        # --hosts); --all: every local branch; --branches: those branches where they exist locally, without
+        # checkout. --hosts and --branches take every word up to the next flag: --hosts com VICTUS --branches main server.
         # The only command that may take a rewritten history, and only after confirmRewrite/confirmLocalRewrite
         # showed the damage in a terminal and got a "yes". --quiet is what cfg-sync.service runs: all branches,
         # markers instead of repeated catastrophe reports, no questions.
-        # --wrapped: --host and --branch take several words, which a Nushell flag cannot, so the words are read by readArguments
+        # --wrapped: --hosts and --branches take several words, which a Nushell flag cannot, so the words are read by readArguments
         def --wrapped "main sync" [...args: string] {
-            let given = (readArguments $args {} { all: [ "--all" "-a" ], quiet: [ "--quiet" "-q" ], no_lock: [ "--no-lock" ], batch: [ "--batch" ], help: [ "--help" ] } { host: [ "--host" "-h" ], branch: [ "--branch" "-b" ] })
+            let given = (readArguments $args {} { all: [ "--all" "-a" ], quiet: [ "--quiet" "-q" ], no_lock: [ "--no-lock" ], batch: [ "--batch" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
             if ($given.help? | default false) { print $SYNC_USAGE; return }
             if ($given.words | is-not-empty) { error make { msg: $"($given.words | first): cfg sync takes no words without a flag\n($SYNC_USAGE)" } }
             let all = ($given.all? | default false)
             let quiet = ($given.quiet? | default false)
             let no_lock = ($given.no_lock? | default false)
             let batch = ($given.batch? | default false)
-            let branch = ($given.branch? | default [] | uniq)
-            if $given.host? == [] or $given.branch? == [] { error make { msg: $"--host and --branch need a name\n($SYNC_USAGE)" } }
-            if $all and ($branch | is-not-empty) { error make { msg: "--all and --branch can't be used together" } }
-            let repos = if $given.host? == null { configRepos } else { $given.host | each { |name| hostRepo $name } | uniq }
+            let branch = ($given.branches? | default [] | uniq)
+            if $given.branches? == [] { error make { msg: "--branches needs a name: --branches main server" } }
+            if $all and ($branch | is-not-empty) { error make { msg: "--all and --branches can't be used together" } }
+            let repos = (hostsRepos $given.hosts? | default (configRepos))
             # the service first asks, without a lock, which repositories have anything to do; only those are locked
             let repos = if $quiet and not $no_lock { $repos | par-each --keep-order { |repo| if (repoIdle $repo) { null } else { $repo } } | compact } else { $repos }
             if ($repos | is-empty) { return }
@@ -28,7 +28,7 @@
                 let flags = ([
                     (if $quiet { [ "--quiet" ] } else { [] })
                     (if $all { [ "--all" ] } else { [] })
-                    (if ($branch | is-empty) { [] } else { [ "--branch" ...$branch ] })
+                    (if ($branch | is-empty) { [] } else { [ "--branches" ...$branch ] })
                 ] | flatten)
                 withRepoLocks $mode "cfg sync" $repos ...$flags
             }

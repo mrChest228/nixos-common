@@ -80,21 +80,28 @@
             $files
         }
         # the paths as given on a command line -> { repo: [ what Git is asked for inside it ] }. A relative path
-        # is looked up from where the command runs, or from the repository named by --host:
-        # cfg commit fix -h com -p sys/nix.nix
+        # is looked up from where the command runs, or in every repository of --hosts (repos):
+        # cfg commit fix --hosts com VICTUS --paths sys/nix.nix
         # config, config/ and config/* are the same directory with all that is in it. A mask (*.nix, sys/*.nix)
         # is left to Git, with the meaning it has in a shell: * does not go into directories, ** does.
-        def pathSpecs [paths: list<string>, host?: string] {
-            let base = if $host == null { $env.PWD } else { hostRepo $host }
-            $paths | reduce --fold {} { |path, found|
-                let plain = ($path | str replace --regex '(.)/\*?$' '$1')
-                let full = ($base | path join $plain | path expand)
+        def pathSpecs [paths: list<string>, repos: any = null] {
+            let bases = ($repos | default [ $env.PWD ])
+            let plain = { |path: string| $path | str replace --regex '(.)/\*?$' '$1' }
+            let wanted = ($paths | each { |path| $bases | each { |base| { given: $path, full: ($base | path join (do $plain $path) | path expand) } } } | flatten | uniq)
+            $wanted | reduce --fold {} { |path, found|
+                let full = $path.full
                 let repo = (repoFromPath $full)
-                if $repo == null { error make { msg: $"($path): not inside a config repository" } }
+                if $repo == null { error make { msg: $"($path.given): not inside a config repository" } }
                 let root = ($repo | path expand)
                 let inside = if $full == $root { "." } else { $full | path relative-to $root }
                 $found | upsert $repo (($found | get -o $repo | default []) | append (if $inside =~ '[*?\[]' { $":\(glob\)($inside)" } else { $inside }))
             }
+        }
+        # --hosts as readArguments gives it -> the repositories it names; null when the flag is not there
+        def hostsRepos [hosts: any] {
+            if $hosts == null { return null }
+            if ($hosts | is-empty) { error make { msg: "--hosts needs a name: --hosts com VICTUS" } }
+            $hosts | each { |name| hostRepo $name } | uniq
         }
         # Words of a command line for a command that takes a number like -2, which Nushell reads as a flag it
         # does not know. valued: { name: [ --long -l ] } for the flags followed by a value, switches: the same

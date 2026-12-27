@@ -52,7 +52,7 @@
     # does not wait, its next run is 2 minutes away. Waiters are not queued: when the lock is released the
     # kernel wakes whichever it picks.
     # Usage: <mode> <label> <impl> <repo path>... -- <args>; mode wait runs `impl args` once under all the locks,
-    # sync/sync-quiet run `impl sync --host <repo>` per repository, each under its own lock
+    # sync/sync-quiet run `impl sync --hosts <repo>` per repository, each under its own lock
     lockRunner = pkgs.writeScript "nixos-config-lock" ''
         #!${pkgs.nushell}/bin/nu -n
         const BUSY = 75  # flock's exit code here when the lock was not free in time
@@ -114,7 +114,7 @@
             }
             # common first: the hosts' locks point at it. The service then takes the rest at once, so one slow
             # or busy repository holds nobody back; a manual sync stays in order, it may ask questions
-            let runOne = { |repo| acquire $mode $label $repo ...[ "--" $impl sync --host ($repo | path basename) --no-lock --batch ] ...$flags }
+            let runOne = { |repo| acquire $mode $label $repo ...[ "--" $impl sync --hosts ($repo | path basename) --no-lock --batch ] ...$flags }
             let codes = if $mode == "sync-quiet" {
                 [ (do $runOne ($repos | first)) ] ++ ($repos | skip 1 | par-each --keep-order $runOne)
             } else {
@@ -211,8 +211,7 @@
                 $p = $parent
             }
         }
-        def currentRepo [host?: string, --single] {
-            if ($host | is-not-empty) { return (hostRepo $host) }
+        def currentRepo [--single] {
             let found = (repoFromPath $env.PWD)
             if $found == null or ($found == "${vars.configPath}/common" and not $single) {
                 "${vars.configPath}/${vars.host}"

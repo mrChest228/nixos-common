@@ -3,13 +3,13 @@
 # Installed and given a sudo rule by sys/config/packages+security.nix, cfg-sync/cfg-perms units in sys/config/services.nix (cfg-sync runs `cfg sync --quiet`).
 # Called by update, rebuild and reconf for commits and permissions.
 # Every command with its flags and examples: README.md in this directory. In short:
-#   cfg status [paths...] [-N [-b <branch>]] [-d <no|short|full>]   what is not committed, or the commit N back
+#   cfg status [paths...] [-N [-b <branches...>]] [-d <no|short|full>]   what is not committed, or the commit N back
 #   cfg commit [message] [-p <paths...>]                           sync, commit, sign, push
 #   cfg rename <message> [-N]                                       rename the last commit or the one N before it
-#   cfg sync [-b <branch>] [-a] [-q]                                fetch, rebase, push
+#   cfg sync [-b <branches...>] [-a] [-q]                            fetch, rebase, push
 #   cfg hold | unhold [target], cfg hold-list                       pause and resume fetch/push of a repository
 #   cfg perms                                                       repair owners and modes
-# --host (-h) <name|cur|com|path> picks the repository in every one of them.
+# --hosts (-h) <name|cur|com|path>... picks the repositories in every one of them: every word up to the next flag.
 { lib, pkgs, vars, com, cur }:
 let
     scripts = import ../_lib.nix { inherit lib pkgs vars com; };

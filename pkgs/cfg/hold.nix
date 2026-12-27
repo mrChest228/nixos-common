@@ -54,11 +54,11 @@
             }
             [ (hostRepo $target) ]
         }
-        def changeHold [target: string, hold: bool, --no-lock] {
-            let repos = (holdTargets $target)
+        def changeHold [targets: list<string>, hold: bool, --no-lock] {
+            let repos = (if ($targets | is-empty) { [ (currentRepo --single) ] } else { $targets | each { |target| holdTargets $target } | flatten | uniq })
             let action = if $hold { "hold" } else { "unhold" }
             if not $no_lock {
-                withRepoLocks wait $"cfg ($action)" $repos $action $target --no-lock
+                withRepoLocks wait $"cfg ($action)" $repos $action ...$repos --no-lock
             }
             let names = ($repos | each { |repo| $repo | path basename } | str join ", ")
             if not (confirmHuman $"($action) sync for ($names)?") { exit 1 }
@@ -76,13 +76,13 @@
                 print $message
             }
         }
-        # Usage: cfg hold [. | <path> | <repo> | all | com | cur]
+        # Usage: cfg hold [. | <path> | <repo> | all | com | cur]...
         # No target: the repository of the current directory, this host's outside of them all.
-        def "main hold" [target?: string, --no-lock] {
-            changeHold ($target | default (currentRepo --single)) true --no-lock=$no_lock
+        def "main hold" [...targets: string, --no-lock] {
+            changeHold $targets true --no-lock=$no_lock
         }
-        def "main unhold" [target?: string, --no-lock] {
-            changeHold ($target | default (currentRepo --single)) false --no-lock=$no_lock
+        def "main unhold" [...targets: string, --no-lock] {
+            changeHold $targets false --no-lock=$no_lock
         }
         # Usage: cfg hold-list — the held repositories. A command of its own, so that every word after
         # `cfg hold` stays a target and a repository may be named "list"

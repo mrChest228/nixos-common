@@ -1,44 +1,8 @@
 { vars }:
 ''
-        # Usage: cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--help]
-        # n is an optional negative offset: omitted or -0 renames HEAD; -1 renames its parent. Message and n in either order
-        const RENAME_USAGE = "Usage: cfg rename <message> [n] [--host (-h) <host|cur|com>] [--single (-s)] [--no-lock] [--help]"
-        def parseRenameArgs [args: list<string>] {
-            mut offset = 0
-            mut hasOffset = false
-            mut host = ""
-            mut hasHost = false
-            mut single = false
-            mut noLock = false
-            mut messages = []
-            mut i = 0
-            loop {
-                if $i >= ($args | length) { break }
-                let arg = ($args | get $i)
-                if $arg == "--help" {
-                    print $RENAME_USAGE
-                    return null
-                } else if $arg in [ "--host" "-h" ] {
-                    if $hasHost or ($i + 1) >= ($args | length) { error make { msg: $RENAME_USAGE } }
-                    $i = $i + 1
-                    $host = ($args | get $i)
-                    $hasHost = true
-                } else if $arg in [ "--single" "-s" ] {
-                    $single = true
-                } else if $arg == "--no-lock" {
-                    $noLock = true
-                } else if $arg =~ '^-\d+$' {
-                    if $hasOffset { error make { msg: $RENAME_USAGE } }
-                    $offset = ($arg | into int)
-                    $hasOffset = true
-                } else {
-                    $messages = ($messages | append $arg)
-                }
-                $i = $i + 1
-            }
-            if ($messages | length) != 1 { error make { msg: $RENAME_USAGE } }
-            { message: ($messages | first), offset: $offset, host: $host, single: $single, noLock: $noLock }
-        }
+        # The message is every word without a flag. -N: the commit N before the last one; without it the last.
+        # One repository at a time: common follows when it has the commit of the same name, unless --single.
+        const RENAME_USAGE = "Usage: cfg rename <message> [-N] [--hosts (-h) <host|cur|com|path>] [--single (-s)]"
         def rewriteCommitHistory [repo: string, target: string, message: string] {
             let head = (gitOut $repo rev-parse HEAD)
             if (gitSafe $repo merge-base --is-ancestor $target $head | complete | get exit_code) != 0 { error make { msg: $"($repo): rename target is not an ancestor of HEAD" } }
@@ -58,21 +22,22 @@
             $newHead
         }
         def --wrapped "main rename" [...args: string] {
-            let parsed = (parseRenameArgs $args)
-            if $parsed == null { return }
-            let message = $parsed.message
-            let offset = $parsed.offset
-            let host = $parsed.host
-            let single = $parsed.single
-            let target = (currentRepo $host --single=$single)
+            let given = (readArguments $args {} { single: [ "--single" "-s" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ] })
+            if ($given.help? | default false) { print $RENAME_USAGE; return }
+            if ($given.words | is-empty) { error make { msg: $RENAME_USAGE } }
+            let message = ($given.words | str join " ")
+            let distance = ($given.back | default 0)
+            let single = ($given.single? | default false)
+            let targets = (hostsRepos $given.hosts? | default [ (currentRepo --single=$single) ])
+            if ($targets | length) > 1 { error make { msg: "cfg rename renames in one repository at a time: --hosts takes one name here" } }
+            let target = ($targets | first)
             let common = "${vars.configPath}/common"
             let repos = if $single { [ $common $target ] | uniq } else { configRepos }
-            if not $parsed.noLock {
+            if not ($given.no_lock? | default false) {
                 withRepoLocks wait "cfg rename" $repos rename --no-lock ...$args
             }
             checkNoForeign
             let newMsg = (buildMessage $message)
-            let distance = if $offset < 0 { 0 - $offset } else { $offset }
 
             # sync first, so the last commit and the lease are fresh
             syncBeforeLocalChange $target | ignore
@@ -82,7 +47,7 @@
                 gitOut $target rev-parse HEAD
             } else {
                 let result = (gitSafe $target rev-parse -q --verify $"HEAD~($distance)" | complete)
-                if $result.exit_code != 0 { error make { msg: $"($target): rename offset ($offset) is outside the history" } }
+                if $result.exit_code != 0 { error make { msg: $"($target): no commit -($distance): it is outside the history" } }
                 $result.stdout | str trim
             }
             let old = (gitOut $target log -1 --format=%s $targetRevision)
