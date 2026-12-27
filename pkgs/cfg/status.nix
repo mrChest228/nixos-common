@@ -41,7 +41,7 @@
             { remote: (do $commits $"HEAD..($fetched)"), local: (do $commits $"($fetched)..HEAD") }
         }
         # --wrapped: Nushell would refuse -1 as a flag it does not know, so the words are read by readArguments
-        def --wrapped "main status" [...args: string] {
+        def --wrapped "cfg status" [...args: string] {
             let given = (readArguments $args { diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
             if ($given.help? | default false) { print $STATUS_USAGE; return }
             let paths = $given.words

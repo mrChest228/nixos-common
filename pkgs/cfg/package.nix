@@ -28,6 +28,28 @@ in (scripts.mkRootConfigCommand "cfg" ''
     ${scripts.nuBase}
     ${definitions}
     ${subcommands}
-    # bare `cfg` shows the generated help
-    def main [] { help main }
+    # One entry for every command, so that a mistake is answered with one line, "cfg: what is wrong",
+    # not with Nushell's frame around the code of this script.
+    def --wrapped main [...args: string] {
+        let rest = ($args | skip 1)
+        # hold and unhold are ordinary Nushell commands: their flag is passed as a flag, not as a word
+        let targets = ($rest | where { |word| $word != "--no-lock" })
+        try {
+            match ($args | get -o 0) {
+                "commit" => { cfg commit ...$rest }
+                "status" => { cfg status ...$rest }
+                "rename" => { cfg rename ...$rest }
+                "sync" => { cfg sync ...$rest }
+                "perms" => { cfg perms ...$rest }
+                "hold" => { cfg hold ...$targets --no-lock=("--no-lock" in $rest) }
+                "unhold" => { cfg unhold ...$targets --no-lock=("--no-lock" in $rest) }
+                "hold-list" => { cfg hold-list }
+                null | "--help" => { print ([ $COMMIT_USAGE $STATUS_USAGE $RENAME_USAGE $SYNC_USAGE $HOLD_USAGE ] | str join "\n") }
+                _ => { error make { msg: $"($args | first): no such command; cfg --help lists them" } }
+            }
+        } catch { |problem|
+            print -e $"cfg: ($problem.msg? | default $problem)"
+            exit 1
+        }
+    }
 '').command

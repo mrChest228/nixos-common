@@ -21,7 +21,7 @@
             gitSafe $repo update-ref HEAD $newHead $head
             $newHead
         }
-        def --wrapped "main rename" [...args: string] {
+        def --wrapped "cfg rename" [...args: string] {
             let given = (readArguments $args {} { single: [ "--single" "-s" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ] })
             if ($given.help? | default false) { print $RENAME_USAGE; return }
             if ($given.words | is-empty) { error make { msg: $RENAME_USAGE } }
@@ -29,7 +29,7 @@
             let distance = ($given.back | default 0)
             let single = ($given.single? | default false)
             let targets = (hostsRepos $given.hosts? | default [ (currentRepo --single=$single) ])
-            if ($targets | length) > 1 { error make { msg: "cfg rename renames in one repository at a time: --hosts takes one name here" } }
+            if ($targets | length) > 1 { error make { msg: "rename works in one repository at a time: --hosts takes one name here" } }
             let target = ($targets | first)
             let common = "${vars.configPath}/common"
             let repos = if $single { [ $common $target ] | uniq } else { configRepos }

@@ -3,7 +3,7 @@
         # Git runs here as root, so pulled/created files are root-owned; this fixes ownership under ${vars.configPath}.
         # Only wrong entries are touched: chown bumps ctime -> git rescans every file, and the path
         # unit below would retrigger itself forever.
-        def --wrapped "main perms" [...args: string] {
+        def --wrapped "cfg perms" [...args: string] {
             let given = (readArguments $args {} { no_lock: [ "--no-lock" ] } { hosts: [ "--hosts" "-h" ] })
             if ($given.words | is-not-empty) { error make { msg: $"($given.words | first): cfg perms takes only --hosts" } }
             let repos = (hostsRepos $given.hosts? | default (configRepos))

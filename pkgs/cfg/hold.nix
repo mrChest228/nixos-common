@@ -76,17 +76,17 @@
                 print $message
             }
         }
-        # Usage: cfg hold [. | <path> | <repo> | all | com | cur]...
+        const HOLD_USAGE = "Usage: cfg hold | unhold [. | <path> | <host> | all | com | cur]...\n       cfg hold-list\n       cfg perms [--hosts (-h) <host|cur|com|path>...]"
         # No target: the repository of the current directory, this host's outside of them all.
-        def "main hold" [...targets: string, --no-lock] {
+        def "cfg hold" [...targets: string, --no-lock] {
             changeHold $targets true --no-lock=$no_lock
         }
-        def "main unhold" [...targets: string, --no-lock] {
+        def "cfg unhold" [...targets: string, --no-lock] {
             changeHold $targets false --no-lock=$no_lock
         }
         # Usage: cfg hold-list — the held repositories. A command of its own, so that every word after
         # `cfg hold` stays a target and a repository may be named "list"
-        def "main hold-list" [] {
+        def "cfg hold-list" [] {
             configRepos | where { |repo| repoHeld $repo } | each { |repo|
                 let note = (holdNote $repo)
                 { repository: ($repo | path basename), by: $note.by, since: $note.since }

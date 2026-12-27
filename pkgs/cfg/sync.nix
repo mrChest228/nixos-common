@@ -8,7 +8,7 @@
         # showed the damage in a terminal and got a "yes". --quiet is what cfg-sync.service runs: all branches,
         # markers instead of repeated catastrophe reports, no questions.
         # --wrapped: --hosts and --branches take several words, which a Nushell flag cannot, so the words are read by readArguments
-        def --wrapped "main sync" [...args: string] {
+        def --wrapped "cfg sync" [...args: string] {
             let given = (readArguments $args {} { all: [ "--all" "-a" ], quiet: [ "--quiet" "-q" ], no_lock: [ "--no-lock" ], batch: [ "--batch" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
             if ($given.help? | default false) { print $SYNC_USAGE; return }
             if ($given.words | is-not-empty) { error make { msg: $"($given.words | first): cfg sync takes no words without a flag\n($SYNC_USAGE)" } }
