@@ -134,21 +134,53 @@
             }
             $found
         }
+        # Something is staged (git add) before cfg commit: is it what the command is about to commit? An error
+        # when it is not; a question when the command would add files to what the user staged by hand.
+        # specs: the paths of --paths inside the repository, [] without it. A rename is a removed file and a
+        # new one here (--no-renames), so one moved over the border of --paths has a half outside them.
+        #   --no-add            the index is committed as it is
+        #   --no-add --paths    the same, after a check: nothing staged outside the paths, nothing unstaged in them
+        #   --paths             nothing may be staged outside the paths: Git would commit the paths without it
+        #   neither, or --paths with changes that are not staged: "Add these files to staged too? [Y/n]"
+        def checkStaged [repo: string, specs: list<string>, --no-add] {
+            let names = { |...scope: string| gitSafe $repo diff --cached --name-only --no-renames -z -- ...$scope | complete | get stdout | split row (char nul) | where { |name| $name != "" } }
+            let staged = (do $names)
+            if ($staged | is-empty) or ($no_add and ($specs | is-empty)) { return }
+            let outside = if ($specs | is-empty) { [] } else { $staged | where { |name| $name not-in (do $names ...$specs) } }
+            let unstaged = (worktreeFiles $repo $specs --unstaged-only)
+            let unstage = $"git -C ($repo) restore --staged .  takes everything out of staged"
+            let list = { |files: list<string>| $files | each { |name| $"\n    (cleanDiagnostic $name)" } | str join }
+            if ($outside | is-not-empty) {
+                error make { msg: $"($repo): staged outside --paths:(do $list $outside)\ncommit them first \(cfg commit --no-add\), or: ($unstage)" }
+            }
+            if ($unstaged | is-empty) { return }
+            if $no_add {
+                error make { msg: $"($repo): --no-add with --paths, and under the paths there are changes that are not staged:(do $list $unstaged.name)\nuse one of the two: --no-add commits what is staged, --paths the files as they are now; or: ($unstage)" }
+            }
+            printRepoHeading $repo
+            print $"($REPORT_INDENT.branch)something is staged, and these are not:"
+            printLocalFiles $unstaged
+            print $"($REPORT_INDENT.branch)or run: cfg commit --no-add  commits only what is staged"
+            print $"($REPORT_INDENT.branch)        ($unstage)"
+            if not (askYes "Add these files to staged too?") { error make { msg: $"($repo): nothing committed" } }
+        }
         # specs: null commits every change; a list of paths inside the repository commits only them (none:
-        # nothing), whatever else is changed or staged
+        # nothing), whatever else is changed
         def commitRepo [repo: string, message: string, specs: any, --no-add] {
             if $specs == [] { return { files: (worktreeFiles $repo), committed: false, hash: "" } }
             let specs = ($specs | default [])
-            if ($specs | is-not-empty) {
+            checkStaged $repo $specs --no-add=$no_add
+            # after checkStaged the index holds nothing the command must leave out, so the index is what is committed
+            if $no_add { } else if ($specs | is-not-empty) {
                 let added = (gitSafe $repo add -- ...$specs | complete)
                 if $added.exit_code != 0 { error make { msg: $"($repo): ($added.stderr | str trim | str replace 'fatal: ' "")" } }
-            } else if not $no_add { gitSafe $repo add . }
+            } else { gitSafe $repo add . }
             let files = if $no_add and ($specs | is-empty) { worktreeFiles $repo --unstaged-only } else { [] }
             let staged = (gitSafe $repo diff --cached --name-only -- ...$specs | complete | get stdout)
             let committed = not ($staged | is-empty)
             if $committed {
                 requireHostKey
-                if ($specs | is-empty) { silent { gitSafe $repo commit -m $message } } else { silent { gitSafe $repo commit -m $message --only -- ...$specs } }
+                silent { gitSafe $repo commit -m $message }
             } else if ($specs | is-empty) and (acceptUnsignedHead $repo) {
                 return { files: $files, committed: true, hash: (gitOut $repo rev-parse HEAD) }
             }

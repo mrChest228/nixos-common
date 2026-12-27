@@ -15,8 +15,8 @@
         def warnHeld [repo: string] {
             print -e $"($REPORT_COLOR.yellowBold)($repo): repo on hold by ((holdNote $repo).by), not pushed($REPORT_COLOR.reset)"
         }
-        # What stops a sync without being a fault: a conflict with remote, or remote changes to files edited
-        # here. Shown as a report; true when the error was one of them.
+        # What stops a sync without being a fault: a conflict with remote, remote changes to files edited
+        # here, or the branch deleted on remote. Shown as a report; true when the error was one of them.
         def printSyncStop [repo: string, error: record] {
             let text = ($error.msg? | default $"($error)")
             let conflict = (conflictOf $text)
@@ -24,7 +24,7 @@
                 printRepoHeading $repo
                 printBranchHeading (repoBranch $repo)
                 printConflict $repo $conflict
-            } else if ($text | str contains "uncommitted changes here") {
+            } else if ($text | str contains "uncommitted changes here") or ($text | str contains "was deleted on remote") {
                 print -e $"($REPORT_COLOR.yellowBold)($text)($REPORT_COLOR.reset)"
             } else {
                 return false

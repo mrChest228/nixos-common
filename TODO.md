@@ -4,7 +4,7 @@ Only what is still to do or to decide. Research, comparisons and the reasons beh
 `NOTES.md`. Small TODOs tied to one line stay next to that line (`grep -rn TODO`); their summary is in
 "In the code" below. Host-only items stay in this file too until hosts get their own lists.
 
-Marks: `[ ]` to do, `[?]` needs a decision or a measurement first, `[~]` postponed on purpose, `[x]` rejected (kept so it is not proposed again).
+Marks: `[ ]` to do, `[?]` needs a decision or a measurement first, `[~]` postponed on purpose, `[x]` rejected (kept so it is not proposed again). A finished item is removed.
 
 ## Now: before the laptop test
 
@@ -24,10 +24,9 @@ Marks: `[ ]` to do, `[?]` needs a decision or a measurement first, `[~]` postpon
 - [?] `cfg commit` without the key (FIDO2 left at home, typing a password in public). Now the host key lies on the disk and signs every commit with no question, so there is no such case yet. With FIDO2: the commit is made unsigned rather than refused (work must not be lost), pushed as a backup, and other hosts keep it aside as any unsigned commit until a signed one stands above it. A long run of unsigned commits is itself the sign of a break-in. Decide then.
 - [ ] "[the lines of N more files: git show HASH]" still names git: `cfg status -N` shows a commit by its place in the branch, not by hash, and a commit that was fetched and not taken is in no branch. Either `cfg status <hash>` or leave git.
 - [?] Diff: cut the indentation that all printed lines of a file share (4 spaces in every line of a hunk), when no line differs in it, so that nested code does not drift to the right in the terminal. Against: the line no longer looks as in the file, and a copied line loses its indent. Not done, to decide.
-- [ ] `cfg sync` when the branch itself is deleted on remote: nothing is lost here, but it says "everything up to date" and does not push the branch back. It should say so and ask.
 - [?] `cfg status`: the lines added by a commit under `remote` are green like the local ones (a diff: `+` green, `-` red). Yellow there, as in a conflict?
 - [ ] `cfg status -d full` on a file with a conflict reads Git's markers from the file itself (to show what is left to resolve): a line of the file that looks like a marker shifts the numbers there. `cfg sync` is not affected.
-- [ ] Reports do not show a change of line ends (CRLF/LF), nor who added the last line break in a conflict.
+- [ ] Reports do not show who added the last line break in a conflict.
 - [ ] `cfg status`: what is not committed is set apart from the commits above it only by the indent; a file with another version staged is not marked.
 - [ ] Test not written: the same commit rehashed on remote and renamed here (`cfg rename`) before a sync. See what the report says and how it is resolved; add a fixture.
 - [ ] Upload each host's public signing key to GitHub as a *signing key* (Settings, SSH and GPG keys). Gives the green "Verified" mark there and nothing else; cfg does not use it. The private key never leaves `/root/.ssh`.
@@ -69,7 +68,8 @@ Done: `nix-verify` (weekly by default; daily on a server, see Server) re-reads e
 - [~] zswap command in Nushell (zswap-cli is not installed and not wanted): one coloured table from `/sys/module/zswap/parameters`, `/sys/kernel/debug/zswap` and `/proc/meminfo` (stored, compressed size, ratio, pool limit, rejected and written-back pages), plus switches for compressor, pool percent, shrinker. First list what zramctl could do that is missing here.
 - [ ] Conflict view: try mergiraf as the merge driver for `*.nix`; a "jj-like" view for long blocks. What the other tools print is in `NOTES.md`.
 - [ ] Colours: `main:` and the host name are dark blue (34), nearly unreadable on the black of the kernel console. Either bright blue (94) or a console palette (`console.colors` in NixOS takes 16 colours, so the WezTerm palette can be reused there).
-- [ ] Terminal palette: the "Olivier" theme if it is found, else a standard pastel one; the console gets its 16 colours from `console.colors`.
+- [ ] Terminal palette: `hm/olivier.nix` installs "Darcula Olivier" as a WezTerm scheme; select it (`color_scheme`) when WezTerm gets its config, and give the same 16 colours to the kernel console (`console.colors`), where yellow text and yellow background must become one colour.
+- [?] `cfg status`: remote commits in yellow when local ones are listed too; what is not committed in yellow.
 - [?] Deferred: secrets with post-quantum encryption, sops-nix or nix-secrets. The comparison is in `NOTES.md`.
 - [ ] VICTUS: RTX 3050 Ti. Set up by hand, on the laptop, testing each step at once (not remotely, not by Devin). To decide there: `hardware.nvidia-container-toolkit.enable` (not obsolete: it is the current option, it replaced `virtualisation.docker.enableNvidia`; needed only to give the card to containers), PRIME offload, power on battery.
 - [ ] VICTUS: nbfc-linux and my options for it (`sys/options/services/nbfc-linux.nix`, `nbfc-VICTUS.json`). Same rule: by hand on the laptop; a wrong fan curve is not something to push blind.

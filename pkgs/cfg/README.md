@@ -29,9 +29,9 @@ The same flag in every command; only what is taken without it differs.
 
 | Value | Prints |
 |---|---|
-| `no` | the names of the files |
+| `no`, `none`, `off` | the names of the files |
 | `short` | at most 5 places per file; more than 8 removed or added lines in a row (a new or deleted file too): the first 4, `...`, the last 4 |
-| `full` | every changed line |
+| `full`, `long`, `all` | every changed line |
 
 | Command | Without the flag |
 |---|---|
@@ -72,7 +72,7 @@ Syncs, commits, signs, pushes. No message: `HOST: Commit 2026-12-22 21:43:05 +03
 | Flag | |
 |---|---|
 | `--paths ...`, `-p ...` | commit only these files, directories and masks: every word up to the next flag or the end. A name that starts with `-`: after `--` or as `./-name` |
-| `--no-add`, `-n` | commit only what `git add` already staged; not with `-p`, which takes the files as they are now |
+| `--no-add`, `-n` | commit only what `git add` already staged. With `-p` it is a check: an error if something is staged outside the paths or not staged under them |
 | `--single`, `-s` | only the selected repository, not `common` with it |
 | `--all`, `-a` | `common` and every host's repository |
 | `--host`, `--diff` | see above |
@@ -157,7 +157,7 @@ Repairs owners and modes of the config repositories.
   A space next to another space or a tab is `·`; a single space stays a space. Between changed characters
   they are gray without a background; at the edge of a difference and at the end of a line they stand on
   the background of the change. Changed text is never gray, so a gray `·` or ` -> ` is not code.
-  A wholly new or removed line keeps its spaces.
+  A wholly new or removed line keeps its spaces; its tabs are ` -> ` on the background.
 - Control and invisible characters are printed as their code on magenta (`\x1b`, `\u{200b}`, `\u{2066}`) and do nothing to
   the terminal; a letter of another alphabet posing as Latin inside a Latin word gets the same background.
 - The kernel console (`TERM=linux`): the same 16 colours, backgrounds from the 8 dark ones with black text,
@@ -180,7 +180,7 @@ Repairs owners and modes of the config repositories.
 - A changed line of a diff shows only what differs when it stands in place of an old one: one for one when
   as many lines were added as removed, else by the same similarity.
 - A conflict left by `git merge` and one left by a rebase of `cfg sync` are shown with the same sides.
-  Bytes that are not UTF-8 are printed as `�`. A tab or a line break in a file name: `\t`, `\n`.
+  Bytes that are not UTF-8 are printed by their code, `\xe9`; a carriage return is `\CR`. A tab or a line break in a file name: `\t`, `\n`.
 - The kernel console has no bright backgrounds, and its dark yellow is brown by default: remote's marked
   spaces look orange there until the console palette is changed (`console.colors`).
 - More than 8 lines of one kind in a row: the first 4, `...`, the last 4. `...` stands outside the columns.

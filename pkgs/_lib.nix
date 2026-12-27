@@ -160,6 +160,12 @@
     # credentials (-k). Runs as the caller, because root is never asked; a genuine root session (no SUDO_USER)
     # has already proven itself at login. Without a terminal there is nobody to ask: false
     nuConfirmHuman = ''
+        # A yes/no question; Enter is "yes", with --no it is "no". Without a terminal there is nobody to ask: false
+        def askYes [question: string, --no] {
+            if not (is-terminal --stdin) { return false }
+            let reply = (input $"($question) (if $no { "[y/N]" } else { "[Y/n]" }): " | str trim | str lowercase)
+            $reply in [ "y" "ye" "yes" ] or ($reply == "" and not $no)
+        }
         def confirmHuman [prompt: string] {
             if not (is-terminal --stdin) { return false }
             let sudoUser = ($env.SUDO_USER? | default "")

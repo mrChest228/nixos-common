@@ -82,8 +82,11 @@
         #   short  what PATCH_LIMIT lets through
         #   full   every changed line
         const DIFF_MODES = [ no short full ]
+        # other words for the same, for whoever forgot which three it was
+        const DIFF_ALIASES = { none: no, off: no, long: full, all: full }
         def diffMode [given: any, default: string] {
             let mode = ($given | default $default)
+            let mode = ($DIFF_ALIASES | get -o $mode | default $mode)
             if $mode not-in $DIFF_MODES { error make { msg: $"--diff ($mode): one of ($DIFF_MODES | str join ', ')" } }
             $mode
         }
@@ -111,6 +114,12 @@
             }
             $out
         }
+        # The lines of a text, ending at the line feed only: `lines` would also eat the carriage return before
+        # it, which is a character of the line (printed as "\CR").
+        def textLines [text: string] {
+            let rows = ($text | split row "\n")
+            if ($rows | last) == "" { $rows | drop } else { $rows }
+        }
         # Git's patch text -> the changed lines by file path, as { number, text } rows: `number` is the line's
         # number in the new file ("" for a removed line), `text` starts with +, - or a space. Git's
         # "@@ -a,b +c,d @@" headers (b old lines from line a became d new lines from line c) only feed the
@@ -118,7 +127,7 @@
         # in full, the path is added to it. --full: no limits.
         def patchRows [patch: string, everything: string, --full] {
             $patch | split row --regex '(?m)^diff --git ' | skip 1 | reduce --fold {} { |block, files|
-                let lines = ($block | lines | skip 1)
+                let lines = (textLines $block | skip 1)
                 let start = ($lines | enumerate | where { |line| ($line.item | str starts-with "@@") or ($line.item | str starts-with "Binary files") } | get -o 0.index)
                 # the file's name: the last of "--- a/name", "+++ b/name", "rename to name" that is not /dev/null
                 let path = ($lines | take ($start | default 0) | parse --regex '^(?<kind>\+\+\+|---|rename to) (?<name>.*)$' | each { |line|
@@ -205,7 +214,15 @@
         # the code a character is printed as (rule 4), null for an ordinary one
         def charCode [char: string] {
             let bytes = ($char | into binary | encode hex | str lowercase)
+            # a carriage return has a name: it comes with files from Windows, one at the end of every line
+            if $char == "\r" { return '\CR' }
             if $char =~ '[\x00-\x08\x0a-\x1f\x7f-\x9f]' { return ('\x' + ($bytes | str substring (-2)..)) }
+            # a byte that is not UTF-8 (see readable): U+F780 + (byte - 0x80), in UTF-8 "ef 9e|9f xx"
+            if $char =~ '[\u{f780}-\u{f7ff}]' {
+                let last = ($bytes | str substring (-2).. | into int --radix 16)
+                let byte = if ($bytes | str substring 2..3) == "9e" { $last } else { $last + 64 }
+                return ('\x' + ($byte | format number | get lowerhex | str replace "0x" ""))
+            }
             if $char !~ '[\u{a0}\u{ad}\u{34f}\u{61c}\u{180e}\u{2000}-\u{200f}\u{2028}-\u{202f}\u{205f}-\u{206f}\u{3000}\u{feff}]' { return null }
             # UTF-8 of two or three bytes back to the number of the character
             let b = ($char | into binary | into int --endian big)
@@ -233,19 +250,22 @@
             while $tail < ($most - $head) and ($a | get (($a | length) - 1 - $tail)) == ($b | get (($b | length) - 1 - $tail)) { $tail += 1 }
             { from: $head, to: (($a | length) - $tail) }
         }
-        # characters `from`..<`to` of a line in one colour. changed: they are a part of a difference (rule 2)
-        # Spaces and tabs are shown only in a difference, the same in every row. A tab is " -> ". A space next
-        # to another space or a tab is a dot; a single space stays a space: nobody miscounts it.
+        # characters `from`..<`to` of a line in one colour. role: "same", outside a difference; "part", a
+        # difference inside a line (rule 2); "line", a line that is new or removed as a whole
+        # A tab is " -> " only in a difference: gray between changed characters, on the background of the
+        # change at its edge and in a line that is new or removed as a whole. Elsewhere it is four spaces.
+        # Spaces are shown only in a difference: a space next to another space or a tab is a dot; a single
+        # space stays a space: nobody miscounts it.
         # At the edge of the difference (no changed character on one side of them) they stand on the background
         # of the change, or nobody would see them; between changed characters they are gray and have none.
         # Changed text is never gray, so a gray dot or " -> " is not read as code.
         # joined: { left, right }, whether the difference goes on in another colour on that side, so that the
         # end of the piece is not an edge.
-        def paintPiece [chars: list<string>, from: int, to: int, color: string, changed: bool, posing: list<int>, joined: record] {
+        def paintPiece [chars: list<string>, from: int, to: int, color: string, role: string, posing: list<int>, joined: record] {
             let piece = ($chars | skip $from | take ($to - $from))
             let text = ($piece | str join)
             if $text == "" { return "" }
-            let simple = if $changed { $text =~ '^[\x21-\x7e]*$' } else { $text =~ '^[\x09\x20-\x7e]*$' }
+            let simple = if $role == "part" { $text =~ '^[\x21-\x7e]*$' } else { $text =~ '^[\x20-\x7e]*$' }
             if $simple { return (if $color == "" { $text } else { $"($color)($text)($REPORT_COLOR.reset)" }) }
             # the spaces and tabs the piece starts and ends with are its edges
             let lead = if $joined.left { 0 } else { $text | parse --regex '^(?<blank>[ \t]*)' | get 0.blank | str length }
@@ -255,11 +275,13 @@
                 let at = $from + $char.index
                 let code = if $at in $posing { $char.item } else { charCode $char.item }
                 let edge = $char.index < $lead or $char.index >= $rest
-                let mark = if not $changed { null } else if $char.item == "\t" { $TAB_MARK } else if $char.item == " " { if (do $blank ($at - 1)) or (do $blank ($at + 1)) { spaceDot } else { " " } }
+                let mark = if $role != "part" { null } else if $char.item == "\t" { $TAB_MARK } else if $char.item == " " { if (do $blank ($at - 1)) or (do $blank ($at + 1)) { spaceDot } else { " " } }
                 if $code != null { $"(markStyle special)($code)($REPORT_COLOR.reset)"
                 } else if $mark != null and $edge { $"(markStyle $color)($mark)($REPORT_COLOR.reset)"
                 } else if $mark == " " { " "
                 } else if $mark != null { $"($TEXT_MARK.gray)($mark)($REPORT_COLOR.reset)"
+                } else if $char.item == "\t" and $role == "line" { $"(markStyle $color)($TAB_MARK)($REPORT_COLOR.reset)"
+                } else if $char.item == "\t" { "    "
                 } else if $color == "" { $char.item } else { $"($color)($char.item)($REPORT_COLOR.reset)" }
             } | str join
         }
@@ -274,16 +296,16 @@
             mut out = ""
             mut at = 0
             # a line changed from its first character to its last is a new line: rule 2 is for a part of a line
-            let dots = $dots and (($text | str contains "\t") or ($spans | is-empty) or ($spans | each { |span| $span.to - $span.from } | math sum) < $kept)
+            let dots = $dots and (($spans | is-empty) or ($spans | each { |span| $span.to - $span.from } | math sum) < $kept)
             let alone = { left: false, right: false }
             for span in $spans {
                 let from = ([ $span.from $kept ] | math min)
                 let to = ([ $span.to $kept ] | math min)
-                $out += (paintPiece $chars $at $from $base false $posing $alone)
-                $out += (paintPiece $chars $from $to $span.color $dots $posing { left: ($from in $spans.to), right: ($to in $spans.from) })
+                $out += (paintPiece $chars $at $from $base "same" $posing $alone)
+                $out += (paintPiece $chars $from $to $span.color (if $dots { "part" } else { "line" }) $posing { left: ($from in $spans.to), right: ($to in $spans.from) })
                 $at = $to
             }
-            $out += (paintPiece $chars $at $kept $base false $posing $alone)
+            $out += (paintPiece $chars $at $kept $base "same" $posing $alone)
             let tail = ($chars | skip $kept | each { |char| if $char == "\t" { $TAB_MARK } else { spaceDot } } | str join)
             if $tail == "" { $out } else { $"($out)(markStyle $trail)($tail)($REPORT_COLOR.reset)" }
         }
@@ -348,9 +370,17 @@
             }
         }
         const MARKER_SIZE = 40
-        # what Git printed, as text: bytes that are not UTF-8 become the replacement character
+        # What Git printed, as text. A byte that is not UTF-8 becomes the character U+F780 + (byte - 0x80), which
+        # charCode prints as the byte: "\xe9". That is how the encoding "x-user-defined" reads every byte
+        # from 0x80 up, so the text is read with it, and whatever is good UTF-8 there is read again as UTF-8.
+        const UTF8_SEQUENCE = '[\u{f7c2}-\u{f7df}][\u{f780}-\u{f7bf}]|[\u{f7e0}-\u{f7ef}][\u{f780}-\u{f7bf}]{2}|[\u{f7f0}-\u{f7f4}][\u{f780}-\u{f7bf}]{3}'
         def readable [output: any] {
-            if ($output | describe) == "binary" { $output | decode utf-8 } else { $output }
+            if ($output | describe) != "binary" { return $output }
+            let text = ($output | decode utf-8)
+            if not ($text | str contains "\u{fffd}") { return $text }
+            $output | decode x-user-defined | parse --regex ('(?s)(?<good>[^\u{f780}-\u{f7ff}]+|' + $UTF8_SEQUENCE + ')|(?<byte>.)') | each { |piece|
+                if ($piece.byte | is-not-empty) { $piece.byte } else { $piece.good | encode x-user-defined | decode utf-8 }
+            } | str join
         }
         # A merged file with Git's conflict markers (diff3 style) -> { rows, remotePath, localPath }.
         # rows, in the order they are printed: { kind: "block", before, remote, local } with the lines of the
@@ -371,19 +401,21 @@
             mut side = ""
             mut numbers = { remote: 1, local: 1 }
             mut block = {}
-            for line in ($text | lines) {
-                if ($line | str starts-with $starts.open) {
+            for line in (textLines $text) {
+                # in a file with Windows line ends Git ends its markers the same way
+                let marker = ($line | str trim --right --char "\r")
+                if ($marker | str starts-with $starts.open) {
                     $block = { kind: "block", numbers: $numbers, before: [], remote: [], local: [] }
                     $side = $order.0
-                    $remotePath = ($line | parse --regex '^<+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
-                } else if $side != "" and ($line | str starts-with $starts.before) {
+                    $remotePath = ($marker | parse --regex '^<+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
+                } else if $side != "" and ($marker | str starts-with $starts.before) {
                     $side = "before"
-                } else if $side != "" and $line == $starts.middle {
+                } else if $side != "" and $marker == $starts.middle {
                     $side = $order.1
-                } else if $side != "" and ($line | str starts-with $starts.close) {
+                } else if $side != "" and ($marker | str starts-with $starts.close) {
                     $all = ($all | append $block)
                     $side = ""
-                    $localPath = ($line | parse --regex '^>+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
+                    $localPath = ($marker | parse --regex '^>+ [^:]+:(?<path>.+)$' | get -o 0.path | default "")
                 } else if $side == "" {
                     $all = ($all | append { kind: "plain", numbers: $numbers, text: $line })
                     $numbers = { remote: ($numbers.remote + 1), local: ($numbers.local + 1) }
@@ -448,7 +480,7 @@
                     let side = if "2" in $sides { "remote" } else { "local" }
                     let text = (gitSafe $repo cat-file blob $"(if $side == "remote" { $remote } else { $local }):($path)" | complete | get stdout)
                     let text = (readable $text)
-                    let lines = if ($text | str contains (char nul)) { [] } else { $text | lines }
+                    let lines = if ($text | str contains (char nul)) { [] } else { textLines $text }
                     $entry | merge { remotePath: "", localPath: "", rows: (if ($lines | is-empty) { [] } else { [ ({ kind: "block", numbers: { remote: 1, local: 1 }, before: [], remote: [], local: [] } | upsert $side $lines) ] }) }
                 }
             })
@@ -520,31 +552,40 @@
             let pairs = $pairs
             $range | merge { at: (0..<($old | length) | each { |i| $pairs | get -o ($i | into string) | default { line: null, above: [] } }), below: $added }
         }
-        # where a side's new line differs from the old one, for paintLine: in the side's colour. Blue is what
-        # the other side's new line (null: it has none here) put in as well: the same character as far from
-        # the start of what the two put in, if they start at the same place of the old line, or as far from
-        # its end, if they end at the same place. Three such characters in a row at least, or it is chance;
-        # at the very start and end one is enough.
+        # The longest run of characters that is in both lists -> { a, b: where it starts in each, length },
+        # null if they share no character. Every run of `a`, the longest first, is looked for in `b`: slow
+        # for long lists, so the callers give it only what was changed in a line.
+        def commonRun [a: list<string>, b: list<string>] {
+            let text = ($b | str join)
+            for length in (([ ($a | length) ($b | length) ] | math min)..<0) {
+                for start in 0..(($a | length) - $length) {
+                    let run = ($a | skip $start | take $length | str join)
+                    if not ($text | str contains $run) { continue }
+                    let at = (0..(($b | length) - $length) | where { |at| ($b | skip $at | take $length | str join) == $run } | first)
+                    return { a: $start, b: $at, length: $length }
+                }
+            }
+            null
+        }
+        const COMMON_RUN_LIMIT = 200
+        # where a side's new line differs from the old one, for paintLine: in the side's colour. Blue is the
+        # longest run of characters the other side's new line (null: it has none here) put in as well,
+        # wherever it stands in what the two put in: "L-shared-R" and "X-shared-Y" share "-shared-".
+        # Three characters at least, or it is chance; shorter only if it is all that one of the sides put in.
         def sideSpans [line: string, old: list<string>, other: any, color: string] {
             let mine = (lineChars $line)
             let changed = (diffRange $mine $old)
-            if $other == null { return [ ($changed | insert color $color) ] }
+            let whole = [ ($changed | insert color $color) ]
+            if $other == null { return $whole }
             let theirs = (lineChars $other)
             let their = (diffRange $theirs $old)
             let put = ($mine | skip $changed.from | take ($changed.to - $changed.from))
             let theirPut = ($theirs | skip $their.from | take ($their.to - $their.from))
-            let sameStart = $changed.from == $their.from
-            let shift = if ($mine | length) - $changed.to == ($theirs | length) - $their.to { ($theirPut | length) - ($put | length) } else { null }
-            # runs of characters that are common or not: { from, to, common }
-            let runs = ($put | enumerate | reduce --fold [] { |char, runs|
-                let common = ($sameStart and ($theirPut | get -o $char.index) == $char.item) or ($shift != null and $char.index + $shift >= 0 and ($theirPut | get -o ($char.index + $shift)) == $char.item)
-                let last = ($runs | last 1 | get -o 0)
-                if $last != null and $last.common == $common { ($runs | drop 1) ++ [ ($last | upsert to ($char.index + 1)) ] } else { $runs ++ [ { from: $char.index, to: ($char.index + 1), common: $common } ] }
-            })
-            $runs | each { |run|
-                let blue = $run.common and ($run.to - $run.from >= 3 or $run.from == 0 or $run.to == ($put | length))
-                { from: ($changed.from + $run.from), to: ($changed.from + $run.to), color: (if $blue { $REPORT_COLOR.blueBright } else { $color }) }
-            }
+            if ($put | length) > $COMMON_RUN_LIMIT or ($theirPut | length) > $COMMON_RUN_LIMIT { return $whole }
+            let run = (commonRun $put $theirPut)
+            if $run == null or ($run.length < 3 and $run.length < ([ ($put | length) ($theirPut | length) ] | math min)) { return $whole }
+            let from = $changed.from + $run.a
+            [ { from: $changed.from, to: $from, color: $color } { from: $from, to: ($from + $run.length), color: $REPORT_COLOR.blueBright } { from: ($from + $run.length), to: $changed.to, color: $color } ] | where { |span| $span.to > $span.from }
         }
         # One block of a conflict -> what is printed for it, old line by old line, as units { kind, rows }
         # with rows of { remote, local: the number in that column or null, text }. For every old line that

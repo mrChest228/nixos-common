@@ -1,8 +1,8 @@
 { vars }:
 ''
-        # The message is the one word before the flags; without it the commit is named
+        # The message is every word outside --paths; without it the commit is named
         # "<HOST>: Commit <date and time>" (buildMessage). -p: only these files, directories and masks, every
-        # word up to the next flag or the end (cfg status lists what changed).
+        # word up to the next flag or the end (cfg status lists what changed). What is staged by hand: checkStaged.
         # --diff is "no" unless given: the commit is made without a question, so the lines would be shown when
         # nothing can be done about them. cfg status -d short shows them before, cfg status -0 the commit after.
         # What stops the sync before the commit (a conflict with remote, remote changes to files that stay
@@ -19,8 +19,6 @@
             let no_lock = ($given.no_lock? | default false)
             if $all and $single { error make { msg: "--all and --single can't be used together" } }
             let diff = (diffMode $given.diff? "no")
-            # -p takes a file as it is in the directory, -n what is staged of it: Git cannot commit one staged file alone
-            if $no_add and $given.paths? != null { error make { msg: "-n with -p: -p commits the files as they are now, not what is staged of them; use one of the two" } }
             if $given.paths? == [] { error make { msg: "-p needs paths: cfg commit [message] -p <paths...>" } }
             # the words without a flag are the message, joined with spaces
             let message = ($given.words | str join " " | if ($in | is-empty) { null } else { $in })
