@@ -29,23 +29,31 @@ in (scripts.mkRootConfigCommand "cfg" ''
     ${definitions}
     ${subcommands}
     # One entry for every command, so that a mistake is answered with one line, "cfg: what is wrong",
-    # not with Nushell's frame around the code of this script.
+    # not with Nushell's frame around the code of this script, and --help is the same everywhere.
     def --wrapped main [...args: string] {
         let rest = ($args | skip 1)
         # hold and unhold are ordinary Nushell commands: their flag is passed as a flag, not as a word
         let targets = ($rest | where { |word| $word != "--no-lock" })
+        let usage = { commit: $COMMIT_USAGE, status: $STATUS_USAGE, rename: $RENAME_USAGE, sync: $SYNC_USAGE, hold: $HOLD_USAGE, unhold: $HOLD_USAGE, hold-list: $HOLD_USAGE, perms: $HOLD_USAGE }
+        let command = ($args | get -o 0 | default "--help")
         try {
-            match ($args | get -o 0) {
-                "commit" => { cfg commit ...$rest }
-                "status" => { cfg status ...$rest }
-                "rename" => { cfg rename ...$rest }
-                "sync" => { cfg sync ...$rest }
-                "perms" => { cfg perms ...$rest }
-                "hold" => { cfg hold ...$targets --no-lock=("--no-lock" in $rest) }
-                "unhold" => { cfg unhold ...$targets --no-lock=("--no-lock" in $rest) }
-                "hold-list" => { cfg hold-list }
-                null | "--help" => { print ([ $COMMIT_USAGE $STATUS_USAGE $RENAME_USAGE $SYNC_USAGE $HOLD_USAGE ] | str join "\n") }
-                _ => { error make { msg: $"($args | first): no such command; cfg --help lists them" } }
+            if $command == "--help" {
+                print ($usage | values | uniq | str join "\n")
+            } else if $command not-in $usage {
+                error make { msg: $"($command): no such command; cfg --help lists them" }
+            } else if "--help" in ($rest | take until { |word| $word == "--" }) {
+                print ($usage | get $command)
+            } else {
+                match $command {
+                    "commit" => { cfg commit ...$rest }
+                    "status" => { cfg status ...$rest }
+                    "rename" => { cfg rename ...$rest }
+                    "sync" => { cfg sync ...$rest }
+                    "perms" => { cfg perms ...$rest }
+                    "hold" => { cfg hold ...$targets --no-lock=("--no-lock" in $rest) }
+                    "unhold" => { cfg unhold ...$targets --no-lock=("--no-lock" in $rest) }
+                    "hold-list" => { if ($rest | is-empty) { cfg hold-list } else { error make { msg: $"($rest | first): cfg hold-list takes nothing" } } }
+                }
             }
         } catch { |problem|
             print -e $"cfg: ($problem.msg? | default $problem)"

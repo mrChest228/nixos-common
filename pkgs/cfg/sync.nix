@@ -9,8 +9,7 @@
         # markers instead of repeated catastrophe reports, no questions.
         # --wrapped: --hosts and --branches take several words, which a Nushell flag cannot, so the words are read by readArguments
         def --wrapped "cfg sync" [...args: string] {
-            let given = (readArguments $args {} { all: [ "--all" "-a" ], quiet: [ "--quiet" "-q" ], no_lock: [ "--no-lock" ], batch: [ "--batch" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
-            if ($given.help? | default false) { print $SYNC_USAGE; return }
+            let given = (readArguments $args {} { all: [ "--all" "-a" ], quiet: [ "--quiet" "-q" ], no_lock: [ "--no-lock" ], batch: [ "--batch" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
             if ($given.words | is-not-empty) { error make { msg: $"($given.words | first): cfg sync takes no words without a flag\n($SYNC_USAGE)" } }
             let all = ($given.all? | default false)
             let quiet = ($given.quiet? | default false)

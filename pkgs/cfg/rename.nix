@@ -22,8 +22,7 @@
             $newHead
         }
         def --wrapped "cfg rename" [...args: string] {
-            let given = (readArguments --back $args {} { single: [ "--single" "-s" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ] })
-            if ($given.help? | default false) { print $RENAME_USAGE; return }
+            let given = (readArguments --back $args {} { single: [ "--single" "-s" ], no_lock: [ "--no-lock" ] } { hosts: [ "--hosts" "-h" ] })
             if ($given.words | is-empty) { error make { msg: $RENAME_USAGE } }
             let message = ($given.words | str join " ")
             let distance = ($given.back | default 0)
@@ -32,7 +31,8 @@
             if ($targets | length) > 1 { error make { msg: "rename works in one repository at a time: --hosts takes one name here" } }
             let target = ($targets | first)
             let common = "${vars.configPath}/common"
-            let repos = if $single { [ $common $target ] | uniq } else { configRepos }
+            # --single: common is neither locked, synced nor renamed, unless it is the one named
+            let repos = if $single { [ $target ] } else { configRepos }
             if not ($given.no_lock? | default false) {
                 withRepoLocks wait "cfg rename" $repos rename --no-lock ...$args
             }
@@ -41,7 +41,7 @@
 
             # sync first, so the last commit and the lease are fresh
             syncBeforeLocalChange $target | ignore
-            if $target != $common { syncBeforeLocalChange $common | ignore }
+            if $target != $common and not $single { syncBeforeLocalChange $common | ignore }
 
             let targetRevision = if $distance == 0 {
                 gitOut $target rev-parse HEAD
@@ -92,7 +92,7 @@
                             if (repoHeld $repo) { checkRepoState $repo | ignore }
                             updateCommonLock $repo
                             # target's new lock goes into its amend below; other repos get their own commit
-                            if $repo != $target { commitAndPush $repo $"${vars.host}: Common flake has been updated" | ignore } else { $targetRelocked = true }
+                            if $repo != $target { commitAndPush $repo $"${vars.host}: Common flake has been updated" --specs [ "flake.lock" ] | ignore } else { $targetRelocked = true }
                         }
                     }
                 }

@@ -10,8 +10,7 @@
         const COMMIT_USAGE = "Usage: cfg commit [message] [--paths (-p) <paths...>] [--hosts (-h) <host|cur|com|path>...] [--all (-a)] [--single (-s)] [--no-add (-n)] [--diff (-d) <no|short|full>]"
         # --wrapped: -p takes a list, which a Nushell flag cannot, so the words are read by readArguments
         def --wrapped "cfg commit" [...args: string] {
-            let given = (readArguments $args { diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ], single: [ "--single" "-s" ], no_add: [ "--no-add" "-n" ], no_lock: [ "--no-lock" ], help: [ "--help" ] } { paths: [ "--paths" "-p" ], hosts: [ "--hosts" "-h" ] })
-            if ($given.help? | default false) { print $COMMIT_USAGE; return }
+            let given = (readArguments $args { diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ], single: [ "--single" "-s" ], no_add: [ "--no-add" "-n" ], no_lock: [ "--no-lock" ] } { paths: [ "--paths" "-p" ], hosts: [ "--hosts" "-h" ] })
             let all = ($given.all? | default false)
             let single = ($given.single? | default false)
             let no_add = ($given.no_add? | default false)

@@ -42,8 +42,7 @@
         }
         # --wrapped: Nushell would refuse -1 as a flag it does not know, so the words are read by readArguments
         def --wrapped "cfg status" [...args: string] {
-            let given = (readArguments --back $args { diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ], help: [ "--help" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
-            if ($given.help? | default false) { print $STATUS_USAGE; return }
+            let given = (readArguments --back $args { diff: [ "--diff" "-d" ] } { all: [ "--all" "-a" ] } { hosts: [ "--hosts" "-h" ], branches: [ "--branches" "-b" ] })
             let paths = $given.words
             let named = (hostsRepos $given.hosts?)
             if $given.branches? == [] { error make { msg: "--branches needs a name: cfg status -0 --branches main" } }
