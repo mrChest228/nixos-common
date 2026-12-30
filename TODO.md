@@ -88,6 +88,30 @@ Done: `nix-verify` (weekly by default; daily on a server, see Server) re-reads e
 - [ ] Hashed password file for the user (with secrets, see Sessions).
 - [~] Face recognition at unlock (howdy) as an addition, never instead of the password or FIDO2; at the least, a photo of whoever logs in or fails to. With Sessions, after FIDO2.
 
+## VPN and split routing (later)
+
+- [~] Goal: hide destinations from the ISP and the real IP from sites (routing, not tracking protection). Local apps and a dedicated Firefox enter named inbounds; policy sends each flow to VPN A/B or an explicit direct; nftables guards physical egress.
+
+```
+laptop
+apps -> TUN inbound  --+
+Firefox -> SOCKS5 -----+--> policy --> VPN A / VPN B / DIRECT
+(named per purpose)    |       ^
+                       +-- nftables: physical egress fail-closed
+                           (IPv4+IPv6 incl DNS/UDP, even on crash)
+```
+
+```
+laptop -> encrypted tunnel -> home gateway -> same policy+exits
+  (separate inbounds/identities mark the source;
+   home DIRECT exposes the home IP)
+```
+
+- [ ] Rule priority: VPN-only apps first; private Firefox overrides BY/RU direct plus a hand allowlist; anything unknown is VPN only. No direct on outage, no per-request prompts. Fail over only to a healthy trusted VPN, else block. Multiple concurrent exits with per-service affinity aim at the same exit IP, not a guarantee; verify latency end-to-end per region.
+- [ ] nftables enforces fail closed for IPv4/6 including DNS and UDP even when the router crashes; only the router may direct per policy. Keep an explicit, reversible "normal networking" mode for uninstall.
+- [ ] Firefox: WebExtensions [proxy.onRequest](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/proxy/onRequest) keyed by incognito/`cookieStoreId` with private access; remote DNS (`proxyDNS`) through SOCKS5 so the domain reaches the proxy even under ECH; no TLS interception; dedicated namespace/profile for hard isolation. Test WebRTC/QUIC/DNS leaks; respect the existing Unbound encrypted DNS (no plaintext bootstrap).
+- [?] Router: raw `services.sing-box` ([SSH outbound](https://sing-box.sagernet.org/configuration/outbound/ssh/), pinned host key, TCP only, urltest probes are not per-site) vs Mihomo ([load-balance](https://wiki.metacubex.one/en/config/proxy-groups/load-balance/), Clash Verge Rev GUI optional, SSH, fallback, consistent-hashing vs 10-min sticky-sessions).
+
 ## Kernel hardening
 
 - [ ] Apply these settings in the NixOS module. After reboot, check that the IOMMU uses translated DMA and verify the three sysctl values.
