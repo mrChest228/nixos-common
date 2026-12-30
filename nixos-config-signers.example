@@ -1,0 +1,4 @@
+# /root/.ssh/nixos-config-signers: the other hosts whose commits this host expects.
+# One host per line: its name as in the commit messages, then the content of its /root/.ssh/nixos-config.pub.
+# This host's own key is added by cfg itself. Keep the file out of the repositories.
+SERVER ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABh...
